@@ -169,9 +169,36 @@ function openProfileName(){
   if(!me?.active)return;
   show('Anzeigename',`<form class="stack" data-form="profile"><label class="field">Anzeigename<input required maxlength="50" name="name" autocomplete="nickname" value="${esc(me.name)}"></label><p class="form-error" role="alert"></p><button class="button primary" type="submit">Speichern</button></form>${btn('Zurück zu den Kontoeinstellungen','profile')}`);
 }
+let fkEmailRequest=null;
 function openProfileEmail(){
   if(demo||!me?.active)return;
-  show('E-Mail-Adresse ändern',`<p class="muted small">Aktuell: <strong>${esc(accountEmail||'nicht verfügbar')}</strong></p><form class="stack" data-form="profile-email"><label class="field">Neue E-Mail-Adresse<input required maxlength="254" name="email" type="email" autocomplete="email" autocapitalize="none"></label><p class="form-error" role="alert"></p><button class="button primary" type="submit">Bestätigungslinks anfordern</button></form>${btn('Zurück zu den Kontoeinstellungen','profile')}`);
+  if(fkEmailRequest?.actor===me.id && fkEmailRequest.until>Date.now())return showEmailCode(fkEmailRequest);
+  fkEmailRequest=null;
+  show('E-Mail-Adresse ändern',`<p class="muted small">Aktuell: <strong>${esc(accountEmail||'nicht verfügbar')}</strong></p>
+    <form class="stack" data-form="profile-email">
+      <label class="field">Neue E-Mail-Adresse<input required maxlength="254" name="email" type="email" autocomplete="off" autocapitalize="none"></label>
+      <label class="field">Aktuelles Passwort<input required name="current-password" type="password" autocomplete="current-password"></label>
+      <p class="muted small">Noch kein Passwort? Lege es zuerst in den Kontoeinstellungen fest.</p>
+      <p class="form-error" role="alert"></p>
+      <button class="button primary" type="submit">Code an neue Adresse senden</button>
+    </form>${btn('Zurück zu den Kontoeinstellungen','profile')}`);
+}
+function showEmailCode(pending){
+  show('Neue Adresse bestätigen',`<p class="muted small">Gib den Code aus der Mail an <strong>${esc(pending.address)}</strong> ein. Er gilt zehn Minuten. Schau auch im Spamordner nach.</p>
+    <form class="stack" data-form="profile-email-confirm">
+      <label class="field">Achtstelliger Code<input required name="email-code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{8}" maxlength="8"></label>
+      <p class="form-error" role="alert"></p>
+      <button class="button primary" type="submit">E-Mail-Adresse speichern</button>
+      ${btn('Neu anfordern','profile-email-restart')}
+    </form>${btn('Zurück zu den Kontoeinstellungen','profile')}`);
+}
+async function changeEmail(body){
+  const {data,error}=await client.functions.invoke('familienkonto-email-wechsel',{body});
+  if(error){
+    const detail=await error.context?.json?.().catch(()=>null);
+    throw Error(detail?.message||(error.context?.status===404?'Die Edge Function für den E-Mail-Wechsel fehlt.':'Der E-Mail-Wechsel ist gerade nicht erreichbar.'));
+  }
+  return data;
 }
 function openProfilePassword(){
   if(demo||!me?.active)return;
@@ -236,7 +263,7 @@ function demoLoad(id=me?.id||'you'){
   posts=demoPosts.filter(p=>p.payer===me.id||p.recipient===me.id); render();
 }
 async function load(session){
-  if(!session){generation++;email='';accountEmail='';familyName=undefined;if(modal.open)modal.close();login();return;}
+  if(!session){fkEmailRequest=null;generation++;email='';accountEmail='';familyName=undefined;if(modal.open)modal.close();login();return;}
   accountEmail=session.user.email||'';
   const token=++generation;
   if(me?.id!==session.user.id){me=null;members=[];posts=[];if(modal.open)modal.close();root.innerHTML=shell('<p class="panel muted" role="status">Deine Posten werden geladen …</p>');}
@@ -301,12 +328,25 @@ async function submit(form,input,submitter){
     await reload(); if(me?.id===actor)openFamily(); return;
   }
   if(form.dataset.form==='profile-email'){
-    const address=String(input.get('email')??'').trim().toLowerCase();
-    if(address===accountEmail.toLowerCase())throw Error('Das ist bereits deine aktuelle E-Mail-Adresse.');
-    const site=new URL('./',location.href);
-    const {error}=await client.auth.updateUser({email:address},{emailRedirectTo:site.href});
-    if(error)throw Error(error.status===429?'Bitte warte etwas und versuche es erneut.':'Die E-Mail-Änderung konnte nicht angefordert werden. Prüfe die Adresse und versuche es erneut.');
-    if(form.isConnected)show('E-Mail-Änderung angefordert',`<p class="muted">Öffne die Bestätigungslinks in deinem bisherigen und deinem neuen Postfach. Bis beide bestätigt sind, bleibt deine bisherige Adresse gültig.</p>${btn('Zurück zu den Kontoeinstellungen','profile')}`);
+    const address=String(input.get('email')??'').trim().toLowerCase(), actor=me?.id;
+    if(!actor||address===accountEmail.toLowerCase())throw Error('Gib eine andere E-Mail-Adresse ein.');
+    form.elements.namedItem('current-password').value='';
+    const result=await changeEmail({action:'start',email:address,password:String(input.get('current-password')??'')});
+    if(typeof result?.request!=='string')throw Error('Der Code konnte nicht angefordert werden.');
+    if(me?.id===actor){
+      fkEmailRequest={actor,address,request:result.request,until:Date.now()+600000};
+      if(form.isConnected)showEmailCode(fkEmailRequest);
+    }
+    return;
+  }
+  if(form.dataset.form==='profile-email-confirm'){
+    const pending=fkEmailRequest;
+    if(!pending||pending.actor!==me?.id)throw Error('Fordere zuerst einen neuen Code an.');
+    const result=await changeEmail({action:'confirm',request:pending.request,code:String(input.get('email-code')??'')});
+    if(result?.email!==pending.address)throw Error('Die Adresse konnte nicht gespeichert werden.');
+    fkEmailRequest=null;
+    await client.auth.refreshSession().catch(()=>{});
+    if(me?.id===pending.actor){accountEmail=result.email;if(form.isConnected)openProfile();info('E-Mail-Adresse gespeichert.');}
     return;
   }
   if(form.dataset.form==='profile-password'){
@@ -379,6 +419,7 @@ document.addEventListener('click',async e=>{
   if(action==='profile')return openProfile();
   if(action==='family-create')return openCreateFamily();
   if(action==='profile-name')return openProfileName();
+  if(action==='profile-email-restart'){fkEmailRequest=null;return openProfileEmail();}
   if(action==='profile-email')return openProfileEmail();
   if(action==='profile-password')return openProfilePassword();
   if(action==='password-login'&&!inviteToken)return openPasswordLogin(button.form?.elements.email.value||'');
