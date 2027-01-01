@@ -214,50 +214,86 @@ function openPasswordLogin(address=''){
   root.innerHTML=shell(`<section class="panel login stack"><h1>Mit Passwort anmelden</h1><form class="stack" data-form="password-login"><label class="field">E-Mail-Adresse<input required name="email" type="email" autocomplete="username" maxlength="254" value="${esc(address)}"></label><label class="field">Passwort<input required name="password" type="password" autocomplete="current-password"></label><p class="form-error" role="alert"></p><button class="button primary" type="submit">Anmelden</button>${btn('Stattdessen E-Mail-Code','email')}</form></section>`);
 }
 const fkShareTokenPattern=/^v2-[0-9a-f]{64}$/;
+const fkInviteCopyRetry = new WeakMap();
+
+async function fkInviteDeadline(task, ms, code, onTimeout) {
+  let timer;
+  try {
+    return await Promise.race([task, new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        reject(Object.assign(new Error(code), {code}));
+        onTimeout?.();
+      }, ms);
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function openInvite(){
-  if(demo||!me?.active||me.role!=='admin'||!familyId)return;
-  const current=familyId, actor=me.id;
-  const button=modal.querySelector('[data-do="invite"]');
-  const status=modal.querySelector('[data-fk-invite-status]');
-  if(!button||!status)return;
-  status.hidden=true;
-  const feedback=text=>{if(status.isConnected){status.hidden=false;status.textContent=text;}else info(text);};
-  fetching=true;button.disabled=true;
-  let linkRequest;
-  const link=()=>linkRequest??=(async()=>{
-    const token=await familyData('fk_group_link',{family_arg:current});
-    if(!fkShareTokenPattern.test(token??''))throw Error('Einladungslink fehlt.');
-    if(me?.id!==actor||familyId!==current||!button.isConnected)throw Error('Die Familie wurde gewechselt.');
-    const url=new URL(location.pathname,location.origin);
-    url.hash='einladung='+token;
-    return url.href;
-  })();
-  try{
-    let copied=false;
-    // Bei iOS muss der Schreibauftrag schon im Tap-Handler starten. Den Inhalt darf das Netzwerk nachliefern.
-    if(typeof ClipboardItem==='function'&&navigator.clipboard?.write){
-      try{
-        const content=link().then(text=>new Blob([text],{type:'text/plain'}));
-        content.catch(()=>{});
-        await navigator.clipboard.write([new ClipboardItem({'text/plain':content})]);
-        copied=true;
-      }catch{}
+  if(demo || !me?.active || me.role !== 'admin' || !familyId) return;
+  const current = familyId, actor = me.id;
+  const button = modal.querySelector('[data-do="invite"]');
+  const status = modal.querySelector('[data-fk-invite-status]');
+  if(!button || !status || button.disabled) return;
+
+  const stillOpen = () => modal.open && button.isConnected &&
+    me?.id === actor && familyId === current;
+  const feedback = text => {
+    if(!stillOpen()) return;
+    status.hidden = false;
+    status.textContent = text;
+  };
+
+  let url = fkInviteCopyRetry.get(button);
+  const retry = !!url;
+  button.disabled = true;
+  try {
+    if(!url) {
+      feedback('Einladungslink wird erstellt …');
+      const controller = new AbortController();
+      const request = client.rpc('fk_group_link', {family_arg: current})
+        .abortSignal(controller.signal);
+      const {data, error} = await fkInviteDeadline(
+        request, 10000, 'FK-LINK-ZEIT', () => controller.abort()
+      );
+      if(!stillOpen()) return;
+      if(error) throw error;
+      if(!fkShareTokenPattern.test(data ?? '')) throw Error('Ungültige Antwort');
+      const target = new URL(location.pathname, location.origin);
+      target.hash = 'einladung=' + data;
+      url = target.href;
     }
-    if(!copied){
-      const url=await link();
-      try{await navigator.clipboard.writeText(url);copied=true;}catch{}
-      if(!copied){
-        const field=document.createElement('textarea');
-        field.value=url;field.readOnly=true;field.style.cssText='position:fixed;inset:0 auto auto 0;opacity:0;pointer-events:none';
-        modal.append(field);
-        try{field.focus();field.select();field.setSelectionRange(0,url.length);copied=document.execCommand('copy');}catch{}
-        finally{field.remove();}
+
+    if(!stillOpen()) return;
+    try {
+      await fkInviteDeadline(navigator.clipboard.writeText(url), 2000, 'FK-KOPIEREN');
+      fkInviteCopyRetry.delete(button);
+      feedback('Link kopiert · 24 Stunden ab Erstellung gültig.');
+    } catch {
+      if(!stillOpen()) return;
+      fkInviteCopyRetry.set(button, url);
+      feedback('Tippe noch einmal auf das Link-Icon, um den Link zu kopieren.');
+      if(retry || !navigator.clipboard?.writeText) {
+        feedback('Der Browser blockiert das Kopieren. Halte den Link gedrückt und wähle „Kopieren“.');
+        const field = document.createElement('input');
+        field.readOnly = true;
+        field.value = url;
+        field.setAttribute('aria-label', 'Einladungslink');
+        field.style.width = '100%';
+        status.append(document.createElement('br'), field);
       }
     }
-    feedback(copied?'Link kopiert · 24 Stunden gültig.':'Kopieren nicht erlaubt. Öffne die App in Safari oder Chrome und versuche es erneut.');
-  }catch(error){feedback(error?.code==='P0001'?error.message:'Der Einladungslink konnte nicht erstellt werden.');}
-  finally{fetching=false;button.disabled=false;}
+  } catch(error) {
+    const code = /^[A-Z0-9-]{1,24}$/.test(error?.code ?? '') ? error.code : 'FK-LINK';
+    feedback(code === 'FK-LINK-ZEIT'
+      ? 'Supabase antwortet nicht. Tippe erneut auf das Link-Icon (FK-LINK-ZEIT).'
+      : `Einladungslink konnte nicht erstellt werden (${code}).`);
+  } finally {
+    button.disabled = false;
+  }
 }
+
 
 function readInvitation(){
   const hash=location.hash;
