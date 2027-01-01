@@ -79,3 +79,9 @@ body.fk-glow-ready::before {
     rgba(91, 62, 150, .19) 32%,
     rgba(91, 62, 150, 0) 70%);
 }
+
+/* Familienkonto: App-Admin */
+[data-fk-admin] [hidden] { display: none; }
+[data-fk-admin] .fk-admin-text { overflow-wrap: anywhere; }
+[data-fk-admin] details summary { cursor: pointer; padding: 8px 0; }
+[data-fk-admin] details p + p { margin-top: 6px; }
