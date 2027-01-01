@@ -657,3 +657,89 @@ else {
     root.innerHTML=shell(`<section class="panel login stack"><h1>Einrichtung fehlt</h1><p class="muted">Prüfe Projektdaten in <code>config.js</code> und führe <code>npm run vendor</code> aus. Die genauen Schritte stehen in der README.</p></section>`);
   }
 }
+
+// Familienkonto: zufaelliger Hintergrund-Glow
+;(() => {
+  const start = () => {
+    const body = document.body;
+    const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const glow = document.createElement('div');
+    glow.className = 'fk-random-glow';
+    glow.setAttribute('aria-hidden', 'true');
+
+    const random = (min, max) => min + Math.random() * (max - min);
+    const next = (axis, from) => {
+      let value;
+      do {
+        value = random(axis.min, axis.max);
+      } while (Math.abs(value - from) < (axis.max - axis.min) * .22);
+      return value;
+    };
+    const axis = (min, max) => {
+      const a = {min, max, from: random(min, max), age: 0, duration: random(80, 135)};
+      a.to = next(a, a.from);
+      return a;
+    };
+    const x = axis(14, 86);
+    const y = axis(12, 85);
+    const zoom = axis(.88, 1.12);
+
+    function move(a, dt) {
+      a.age += dt;
+      if (a.age >= a.duration) {
+        a.age -= a.duration;
+        a.from = a.to;
+        a.to = next(a, a.from);
+        a.duration = random(80, 135);
+      }
+      const t = a.age / a.duration;
+      const eased = t * t * (3 - 2 * t);
+      return a.from + (a.to - a.from) * eased;
+    }
+
+    let frame = null;
+    let last = null;
+
+    function paint(dt) {
+      const px = move(x, dt);
+      const py = move(y, dt);
+      const scale = move(zoom, dt);
+      glow.style.transform =
+        `translate3d(calc(${px}vw - 50%), calc(${py}vh - 50%), 0) scale(${scale})`;
+    }
+
+    function tick(now) {
+      paint(last === null ? 0 : Math.min((now - last) / 1000, .1));
+      last = now;
+      frame = requestAnimationFrame(tick);
+    }
+
+    function sync() {
+      if (frame !== null) cancelAnimationFrame(frame);
+      frame = null;
+      last = null;
+      if (motion.matches) {
+        glow.remove();
+        body.classList.remove('fk-glow-ready');
+        return;
+      }
+      if (!glow.isConnected) {
+        paint(0);
+        body.prepend(glow);
+        body.classList.add('fk-glow-ready');
+      }
+      if (!document.hidden) frame = requestAnimationFrame(tick);
+    }
+
+    document.addEventListener('visibilitychange', sync);
+    if (motion.addEventListener) motion.addEventListener('change', sync);
+    else if (motion.addListener) motion.addListener(sync);
+    sync();
+  };
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', start, {once: true});
+  } else {
+    start();
+  }
+})();

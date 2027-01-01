@@ -56,3 +56,26 @@ body::before {
   57%      { transform: translate3d(calc(68vw - 50%), calc(82vh - 50%), 0); }
   81%      { transform: translate3d(calc(18vw - 50%), calc(63vh - 50%), 0); }
 }
+
+/* Familienkonto: zufaelliger Hintergrund-Glow */
+body::before {
+  animation: none;
+}
+
+body.fk-glow-ready::before {
+  display: none;
+}
+
+.fk-random-glow {
+  position: fixed;
+  z-index: -1;
+  pointer-events: none;
+  top: 0;
+  left: 0;
+  width: clamp(22rem, 115vw, 66rem);
+  height: clamp(22rem, 82vh, 52rem);
+  background: radial-gradient(ellipse at center,
+    rgba(117, 79, 188, .34) 0%,
+    rgba(91, 62, 150, .19) 32%,
+    rgba(91, 62, 150, 0) 70%);
+}
