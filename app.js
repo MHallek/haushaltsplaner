@@ -217,7 +217,10 @@ else {
   try{
     if(!/^https:\/\/[a-z0-9-]+\.supabase\.co\/?$/.test(config.url)||!/^sb_publishable_[\w-]+$/.test(config.publishableKey))throw Error('Config');
     const {createClient}=await import('./vendor/supabase.mjs');
-    client=createClient(config.url,config.publishableKey,{auth:{detectSessionInUrl:false}});
+    client=createClient(config.url,config.publishableKey,{
+      db:{schema:'familienkonto'},
+      auth:{detectSessionInUrl:false,storageKey:`familienkonto-${new URL(config.url).host}-auth-v1`}
+    });
     client.auth.onAuthStateChange((event,session)=>{
       if(event==='INITIAL_SESSION'||event==='SIGNED_OUT'||(event==='SIGNED_IN'&&session?.user.id!==me?.id))setTimeout(()=>load(session),0);
     });
