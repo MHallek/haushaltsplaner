@@ -1,0 +1,10 @@
+{
+  "name": "familienkonto",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": { "vendor": "esbuild vendor-entry.js --bundle --format=esm --platform=browser --target=es2022 --minify --legal-comments=eof --outfile=vendor/supabase.mjs" },
+  "dependencies": { "@supabase/supabase-js": "2.89.0" },
+  "devDependencies": { "esbuild": "0.27.2" }
+}
