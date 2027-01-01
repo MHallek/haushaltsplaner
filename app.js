@@ -155,7 +155,7 @@ function openFamily(){
   if(!me?.active)return;
   const admin=me.role==='admin';
   const invite=admin&&!demo&&familyName?btn(linkIcon,'invite','subtle fk-icon-button','aria-label="Einladungslink kopieren" title="Einladungslink kopieren"'):'';
-  show(familyName||'Familienmitglieder',`${invite?'<p class="notice neutral small" data-fk-invite-status role="status" hidden></p>':''}<div class="fk-member-list" aria-label="Familienmitglieder">${members.map(x=>`<div class="person"><span><strong>${esc(x.name)}</strong><br><span class="small muted">${x.role==='admin'?'Admin':'Mitglied'}${x.id===me.id?' · Du':''}${x.active?'':' · Gesperrt'}</span></span>${admin&&x.role==='member'&&x.id!==me.id?btn(x.active?'Sperren':'Freigeben',`member:${esc(x.id)}`):''}</div>`).join('')}</div>${btn(demo?'Zurück zum Konto':'Zurück zu Familien',demo?'account':'families')}`,{headerActions:invite});
+  show(familyName||'Familienmitglieder',`<div class="fk-member-list" aria-label="Familienmitglieder">${members.map(x=>`<div class="person"><span><strong>${esc(x.name)}</strong><br><span class="small muted">${x.role==='admin'?'Admin':'Mitglied'}${x.id===me.id?' · Du':''}${x.active?'':' · Gesperrt'}</span></span>${admin&&x.role==='member'&&x.id!==me.id?btn(x.active?'Sperren':'Freigeben',`member:${esc(x.id)}`):''}</div>`).join('')}</div>${btn(demo?'Zurück zum Konto':'Zurück zu Familien',demo?'account':'families')}`,{headerActions:invite});
 }
 function openCreateFamily(){
   if(!canCreateFamily())return;
@@ -230,27 +230,44 @@ async function fkInviteDeadline(task, ms, code, onTimeout) {
   }
 }
 
+function fkInviteToast(text, duration = 2000) {
+  modal.querySelector('[data-fk-invite-toast]')?.remove();
+  const notice = document.createElement('div');
+  notice.dataset.fkInviteToast = '';
+  notice.className = 'small';
+  notice.setAttribute('role', 'status');
+  notice.style.cssText = 'position:fixed;z-index:10;left:50%;bottom:calc(24px + env(safe-area-inset-bottom, 0px));transform:translateX(-50%);width:max-content;max-width:calc(100vw - 32px);box-sizing:border-box;padding:10px 16px;border-radius:14px;background:#222938;color:#fff;box-shadow:0 6px 24px #0006;text-align:center;pointer-events:none';
+  modal.append(notice);
+  requestAnimationFrame(() => { notice.textContent = text; });
+  setTimeout(() => notice.remove(), duration);
+}
+
 async function openInvite(){
   if(demo || !me?.active || me.role !== 'admin' || !familyId) return;
   const current = familyId, actor = me.id;
   const button = modal.querySelector('[data-do="invite"]');
-  const status = modal.querySelector('[data-fk-invite-status]');
-  if(!button || !status || button.disabled) return;
-
+  if(!button || button.disabled) return;
   const stillOpen = () => modal.open && button.isConnected &&
     me?.id === actor && familyId === current;
-  const feedback = text => {
-    if(!stillOpen()) return;
-    status.hidden = false;
-    status.textContent = text;
-  };
 
   let url = fkInviteCopyRetry.get(button);
   const retry = !!url;
+  const originalIcon = button.innerHTML;
+  const originalLabel = button.getAttribute('aria-label');
+  modal.querySelector('[data-fk-invite-toast]')?.remove();
   button.disabled = true;
+  button.setAttribute('aria-busy', 'true');
+  button.setAttribute('aria-label', 'Einladungslink wird kopiert');
+  button.innerHTML = svg('<circle cx="12" cy="12" r="9" opacity=".25"/><path d="M12 3a9 9 0 0 1 9 9"/>');
+  if(!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    button.firstElementChild?.animate?.(
+      [{transform:'rotate(0deg)'}, {transform:'rotate(360deg)'}],
+      {duration:800, iterations:Infinity}
+    );
+  }
+
   try {
     if(!url) {
-      feedback('Einladungslink wird erstellt …');
       const controller = new AbortController();
       const request = client.rpc('fk_group_link', {family_arg: current})
         .abortSignal(controller.signal);
@@ -269,31 +286,27 @@ async function openInvite(){
     try {
       await fkInviteDeadline(navigator.clipboard.writeText(url), 2000, 'FK-KOPIEREN');
       fkInviteCopyRetry.delete(button);
-      feedback('Link kopiert · 24 Stunden ab Erstellung gültig.');
+      if(stillOpen()) fkInviteToast('Kopiert');
     } catch {
       if(!stillOpen()) return;
       fkInviteCopyRetry.set(button, url);
-      feedback('Tippe noch einmal auf das Link-Icon, um den Link zu kopieren.');
-      if(retry || !navigator.clipboard?.writeText) {
-        feedback('Der Browser blockiert das Kopieren. Halte den Link gedrückt und wähle „Kopieren“.');
-        const field = document.createElement('input');
-        field.readOnly = true;
-        field.value = url;
-        field.setAttribute('aria-label', 'Einladungslink');
-        field.style.width = '100%';
-        status.append(document.createElement('br'), field);
-      }
+      fkInviteToast(retry || !navigator.clipboard?.writeText
+        ? 'Browser blockiert das Kopieren.'
+        : 'Zum Kopieren noch einmal tippen.', 3500);
     }
   } catch(error) {
-    const code = /^[A-Z0-9-]{1,24}$/.test(error?.code ?? '') ? error.code : 'FK-LINK';
-    feedback(code === 'FK-LINK-ZEIT'
-      ? 'Supabase antwortet nicht. Tippe erneut auf das Link-Icon (FK-LINK-ZEIT).'
-      : `Einladungslink konnte nicht erstellt werden (${code}).`);
+    if(stillOpen()) {
+      const code = /^[A-Z0-9-]{1,24}$/.test(error?.code ?? '') ? error.code : 'FK-LINK';
+      fkInviteToast(`Link konnte nicht erstellt werden (${code}).`, 4000);
+    }
   } finally {
+    button.innerHTML = originalIcon;
+    button.removeAttribute('aria-busy');
+    if(originalLabel === null) button.removeAttribute('aria-label');
+    else button.setAttribute('aria-label', originalLabel);
     button.disabled = false;
   }
 }
-
 
 function readInvitation(){
   const hash=location.hash;
