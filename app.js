@@ -29,6 +29,14 @@ const name = id => members.find(x=>x.id===id)?.name || 'Familienmitglied';
 const mine = p => p.payer===me?.id;
 const direction = p => mine(p)?`Du → ${name(p.recipient)}`:`${name(p.payer)} → Du`;
 const btn = (label,action,cls='subtle',more='') => `<button type="button" class="button ${cls}" data-do="${action}" ${more}>${label}</button>`;
+const svg = body => `<svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
+const personIcon = svg('<circle cx="12" cy="8" r="3.4"/><path d="M5 20v-1.5a7 7 0 0 1 14 0V20"/>');
+const closeIcon = svg('<path d="m6 6 12 12M18 6 6 18"/>');
+let inviteToken=readInvitation();
+window.addEventListener('hashchange',()=>{
+  const token=readInvitation();
+  if(token&&!demo){inviteToken=token;if(client)reload().catch(error=>info(message(error)));}
+});
 const head = action => `<header class="top"><div class="brand"><img src="./icon.svg" alt=""><div><strong>Familienkonto</strong><small class="small muted">Wer zahlt was?</small></div></div>${action}</header>`;
 const shell = (content, action='') => `<main class="shell">${head(action)}${content}</main>`;
 const info = (message='') => { toast.textContent=message; clearTimeout(timeout); if(message) timeout=setTimeout(()=>toast.textContent='',4500); };
@@ -38,9 +46,29 @@ function message(error){
 }
 function show(title,body) {
   modal.setAttribute('aria-labelledby','dialog-title');
-  modal.innerHTML=`<div class="stack"><div class="dialog-header"><h2 id="dialog-title">${esc(title)}</h2>${btn('Schließen','close')}</div>${body}</div>`;
+  modal.innerHTML=`<div class="stack"><div class="dialog-header"><h2 id="dialog-title" tabindex="-1">${esc(title)}</h2>${btn(closeIcon,'close','subtle fk-icon-button','aria-label="Schließen"')}</div>${body}</div>`;
   if(!modal.open) modal.showModal();
+  else modal.querySelector('#dialog-title').focus();
 }
+// Ein Klick zählt nur, wenn er außerhalb beginnt und endet (auch auf Mobilgeräten).
+function outsideDialog(e){
+  if(e.target!==modal)return false;
+  const rect=modal.getBoundingClientRect();
+  return e.clientX<rect.left||e.clientX>rect.right||e.clientY<rect.top||e.clientY>rect.bottom;
+}
+let startedOnBackdrop=false;
+modal.addEventListener('pointerdown',e=>{startedOnBackdrop=e.isPrimary&&e.button===0&&outsideDialog(e);});
+modal.addEventListener('pointercancel',()=>{startedOnBackdrop=false;});
+modal.addEventListener('click',e=>{
+  const dismiss=startedOnBackdrop&&outsideDialog(e);
+  startedOnBackdrop=false;
+  if(dismiss&&!fetching&&modal.open)modal.close();
+});
+modal.addEventListener('cancel',e=>{if(fetching)e.preventDefault();});
+modal.addEventListener('close',()=>{
+  startedOnBackdrop=false;
+  if(!modal.open)modal.replaceChildren();
+});
 function render(){
   if(!me?.active) return;
   const open=posts.filter(p=>!finished(p)).sort((a,b)=>a.due.localeCompare(b.due)||a.id.localeCompare(b.id));
@@ -49,13 +77,13 @@ function render(){
   const tile=(items,out)=>`<div class="tile ${out?'pay':'get'}"><strong class="direction">${out?'↗ Du zahlst':'↙ Du bekommst'}</strong><strong class="sum">${money(sum(items))}</strong><span class="small muted">${items.length} ${items.length===1?'offener Posten':'offene Posten'}</span></div>`;
   const showPosts=filter==='done'?posts.filter(finished).sort((a,b)=>b.due.localeCompare(a.due)):filter==='pay'?pay:filter==='get'?get:open;
   const filters=[['all','Alle offen'],['pay','Ich zahle'],['get','Ich bekomme'],['done','Verlauf']];
-  root.innerHTML=shell(`<section class="hero"><p class="label">${demo?'Interaktive Demo':'Dein Überblick'}</p><h1>Meine Zahlungen</h1><p class="muted">Hallo ${esc(me.name)}. Hier siehst du, wem du Geld schuldest und was du noch bekommst.</p></section>
+  root.innerHTML=shell(`<h1 class="sr-only fk-start-title">Zahlungsübersicht</h1>
     <section class="tiles" aria-label="Offene Beträge">${tile(pay,true)}${tile(get,false)}</section>
     ${late.length?`<p class="notice small"><strong>${late.length===1?'1 Posten ist':`${late.length} Posten sind`} überfällig.</strong> · ${money(sum(late))} offen</p>`:''}
     <section class="section" aria-labelledby="list-title"><div class="section-head"><h2 id="list-title">${filter==='done'?'Erledigt und storniert':'Fälligkeiten'}</h2>${btn('+ Posten','new','primary')}</div>
     <div class="filters" role="group" aria-label="Posten filtern">${filters.map(([key,text])=>btn(text,`filter:${key}`,'',`aria-pressed="${filter===key}"`)).join('')}</div>
     <div class="list">${showPosts.length?showPosts.map(card).join(''):`<p class="panel empty muted">${filter==='done'?'Hier erscheinen erledigte und stornierte Posten.':'Hier gibt es gerade keine offenen Posten.'}</p>`}</div></section>
-    <footer class="bottom"><p class="small muted">${demo?'Beispieldaten · Änderungen gehen beim Neuladen verloren.':'Nur Beteiligte sehen ihre Posten. Die App überweist kein Geld.'}</p>${!demo?btn('Aktualisieren','reload'):''}</footer>`,btn('Familie','family'));
+    ${demo?'<footer class="small muted fk-dash-footer">Beispieldaten · Änderungen gehen beim Neuladen verloren.</footer>':''}`,btn(personIcon,'account','subtle fk-icon-button','aria-label="Konto und Einstellungen" aria-haspopup="dialog"'));
 }
 function card(p){
   const overdue=p.due<day()&&!finished(p);
@@ -93,16 +121,74 @@ function openDetail(p){
   show(p.title,`<p class="muted">${esc(direction(p))} · Fällig am ${fullDay(p.due)}${p.series_id?' · Serientermin':''}</p>
     <div class="panel"><p class="small muted">${p.cancelled?'Storniert':'Offener Rest'}</p><strong class="sum">${money(p.cancelled?p.amount:available(p))}</strong><p class="small muted">${money(p.amount)} ursprünglich</p></div>${action}${log?`<hr class="rule"><div><h2>Zahlungsverlauf</h2>${log}</div>`:''}`);
 }
+function openAccount(){
+  const role=me.role==='admin'?'Admin':'Mitglied';
+  show('Konto & Einstellungen',`<div class="panel fk-account-who"><div class="fk-account-avatar" aria-hidden="true">${personIcon}</div><div><strong>${esc(me.name)}</strong><p class="small muted">${role}</p></div></div>
+    <div class="fk-account-actions" aria-label="Kontomenü">
+      ${btn('Anzeigenamen ändern','profile','subtle fk-menu-item')}
+      ${btn('Familienmitglieder','family','subtle fk-menu-item')}
+      ${!demo&&me.role==='admin'?btn('Person einladen','invite','subtle fk-menu-item'):''}
+      ${!demo?btn('Übersicht aktualisieren','account-reload','subtle fk-menu-item'):''}
+    </div>
+    ${demo?`<label class="field">Demo-Person wechseln<select id="demo-user">${demoPeople.filter(x=>x.active).map(x=>`<option ${x.id===me.id?'selected':''} value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</select></label>`:btn('Abmelden','logout','subtle danger fk-menu-item')}`);
+  modal.querySelector('#demo-user')?.addEventListener('change',e=>{ modal.close(); demoLoad(e.target.value); });
+}
 function openFamily(){
   const admin=me.role==='admin';
-  show('Familie',`<p class="muted small">${admin?'Du kannst Zugänge von Mitgliedern sperren oder freigeben. Rollen und neue Konten richtest du in Supabase ein.':'Du siehst nur Posten, an denen du selbst beteiligt bist.'}</p>
-    ${members.map(x=>`<div class="person"><span><strong>${esc(x.name)}</strong><br><span class="small muted">${x.role==='admin'?'Admin':'Mitglied'}${x.id===me.id?' · Du':''}${x.active?'':' · Gesperrt'}</span></span>${admin&&x.role==='member'&&x.id!==me.id?btn(x.active?'Sperren':'Freigeben',`member:${esc(x.id)}`):''}</div>`).join('')}
-    <hr class="rule">${demo?`<label class="field">Demo-Person wechseln<select id="demo-user">${demoPeople.filter(x=>x.active).map(x=>`<option ${x.id===me.id?'selected':''} value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</select></label>`:btn('Abmelden','logout')}`);
-  modal.querySelector('#demo-user')?.addEventListener('change',e=>{ modal.close(); demoLoad(e.target.value); });
+  show('Familienmitglieder',`${admin?'<p class="muted small">Hier kannst du den Zugang bestehender Mitglieder sperren oder wieder freigeben.</p>':''}
+    <div class="fk-member-list">${members.map(x=>`<div class="person"><span><strong>${esc(x.name)}</strong><br><span class="small muted">${x.role==='admin'?'Admin':'Mitglied'}${x.id===me.id?' · Du':''}${x.active?'':' · Gesperrt'}</span></span>${admin&&x.role==='member'&&x.id!==me.id?btn(x.active?'Sperren':'Freigeben',`member:${esc(x.id)}`):''}</div>`).join('')}</div>${btn('Zurück zum Konto','account')}`);
+}
+function openProfile(){
+  show('Anzeigenamen ändern',`<form class="stack" data-form="profile"><label class="field">Anzeigename<input required maxlength="50" name="name" value="${esc(me.name)}"></label><p class="form-error" role="alert"></p><button class="button primary" type="submit">Speichern</button></form>${btn('Zurück zum Konto','account')}`);
+}
+function openInvite(){
+  if(demo||me?.role!=='admin')return;
+  show('Person einladen',`<p class="muted small">Der Link gilt sieben Tage und kann einmal mit der angegebenen E-Mail-Adresse angenommen werden. Ein neuer Link für dieselbe Adresse ersetzt den alten.</p>
+    <form class="stack" data-form="invite-create">
+      <label class="field">Anzeigename<input required name="name" maxlength="50" placeholder="z. B. Mama"></label>
+      <label class="field">E-Mail-Adresse<input required name="email" type="email" maxlength="254" placeholder="name@beispiel.de" autocomplete="off" autocapitalize="none"></label>
+      <p class="form-error" role="alert"></p><button class="button primary" type="submit">Link erstellen</button>
+    </form>${btn('Zurück zum Konto','account')}`);
+}
+function inviteLink(token){
+  const url=new URL(location.pathname,location.origin);
+  url.hash='einladung='+token;
+  return url.href;
+}
+async function createInvitation(input){
+  const address=String(input.get('email')??'').trim().toLowerCase();
+  const label=String(input.get('name')??'').trim();
+  if(!address||!label)throw Error('Gib einen Anzeigenamen und eine E-Mail-Adresse ein.');
+  const {data,error}=await client.functions.invoke('familienkonto-einladen',{body:{email:address,name:label}});
+  if(error){
+    const detail=await error.context?.json?.().catch(()=>null);
+    throw Error(detail?.message||(error.context?.status===404?'Die Supabase Edge Function familienkonto-einladen ist noch nicht veröffentlicht.':'Der Einladungslink konnte nicht erstellt werden.'));
+  }
+  if(!/^[0-9a-f]{64}$/.test(data?.token??''))throw Error('Der Einladungslink konnte nicht erstellt werden.');
+  const url=inviteLink(data.token);
+  show('Einladungslink teilen',`<p class="muted small">Schick den Link an <strong>${esc(address)}</strong>. Die Person meldet sich dort mit ihrem E-Mail-Code an.</p>
+    <label class="field">Einladungslink<input id="fk-share-link" type="text" readonly value="${esc(url)}" spellcheck="false" autocomplete="off"></label>
+    <div class="split">${btn('Link kopieren','copy-invite','primary')}${typeof navigator.share==='function'?btn('Teilen …','share-invite'):''}</div><p id="fk-share-status" class="small muted" role="status"></p>${btn('Zurück zum Konto','account')}`);
+}
+function readInvitation(){
+  const hash=location.hash;
+  if(!hash.startsWith('#einladung='))return '';
+  // Fragment mitsamt Geheimnis nicht in Adressleiste, Referrer oder lokalem Speicher behalten.
+  history.replaceState(history.state,'',location.pathname+location.search);
+  const token=hash.slice('#einladung='.length);
+  return /^[0-9a-f]{64}$/.test(token)?token:'';
+}
+function showInvitation(session){
+  const address=session.user.email??'';
+  root.innerHTML=shell(`<section class="panel login stack"><h1>Einladung annehmen</h1>
+    <p class="muted">Du bist als <strong>${esc(address)}</strong> angemeldet. Die Einladung funktioniert nur mit der E-Mail-Adresse, für die sie erstellt wurde.</p>
+    <form class="stack" data-form="invite-accept"><p class="form-error" role="alert"></p><button class="button primary" type="submit">Familienkonto beitreten</button></form>
+    ${btn('Konto wechseln','switch-invite-account')}${btn('Ohne Einladung weiter','ignore-invite')}
+    </section>`);
 }
 function login(nextMessage=''){
   me=null; posts=[]; members=[];
-  root.innerHTML=shell(`<section class="panel login stack"><p class="label">Privater Familienbereich</p><h1>Anmelden</h1><p class="muted">${email?'Gib den Code aus deiner E-Mail ein. Schau auch im Spamordner nach.':'Melde dich mit der E-Mail-Adresse an, die für dich eingerichtet wurde.'}</p>
+  root.innerHTML=shell(`<section class="panel login stack"><p class="label">Privater Familienbereich</p><h1>${inviteToken?'Einladung zum Familienkonto':'Anmelden'}</h1><p class="muted">${email?'Gib den Code aus deiner E-Mail ein. Schau auch im Spamordner nach.':inviteToken?'Melde dich mit der E-Mail-Adresse an, für die du eingeladen wurdest.':'Melde dich mit der E-Mail-Adresse an, die für dich eingerichtet wurde.'}</p>${inviteToken?btn('Zur normalen Anmeldung','ignore-invite'):''}
     ${nextMessage?`<p class="notice neutral small">${esc(nextMessage)}</p>`:''}
     ${email?`<form class="stack" data-form="verify"><label class="field">Einmalcode für ${esc(email)}<input required name="code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6,10}" minlength="6" maxlength="10"></label><p class="form-error" role="alert"></p><button class="button primary" type="submit">Anmelden</button><div class="split">${btn('Code erneut anfordern','resend')}${btn('Adresse ändern','email')}</div></form>`:`<form class="stack" data-form="email"><label class="field">E-Mail-Adresse<input required name="email" type="email" autocomplete="email" maxlength="254" placeholder="name@beispiel.de"></label><p class="form-error" role="alert"></p><button class="button primary" type="submit">Einmalcode anfordern</button></form>`}</section>`);
 }
@@ -114,6 +200,7 @@ async function load(session){
   if(!session){generation++;email='';if(modal.open)modal.close();login();return;}
   const token=++generation;
   if(me?.id!==session.user.id){me=null;members=[];posts=[];if(modal.open)modal.close();root.innerHTML=shell('<p class="panel muted" role="status">Deine Posten werden geladen …</p>');}
+  if(inviteToken){me=null;members=[];posts=[];if(modal.open)modal.close();showInvitation(session);return;}
   try{
     const {data:people,error} = await client.from('fk_members').select('id,name,role,active').order('name');
     if(error) throw error;
@@ -158,6 +245,20 @@ async function submit(form,input,submitter){
     // SIGNED_IN lädt die Ansicht.
     return;
   }
+  if(form.dataset.form==='profile'){
+    const label=String(input.get('name')??'').trim();
+    if(!label)throw Error('Gib einen Anzeigenamen ein.');
+    if(demo)me.name=label;else await rpc('fk_rename_self',{name_arg:label});
+    modal.close(); await reload(); root.querySelector('[data-do="account"]')?.focus(); info('Anzeigename gespeichert.'); return;
+  }
+  if(form.dataset.form==='invite-create'){ await createInvitation(input); return; }
+  if(form.dataset.form==='invite-accept'){
+    const token=inviteToken;
+    if(!token)throw Error('Öffne deinen Einladungslink erneut.');
+    await rpc('fk_invite_accept',{token_arg:token});
+    if(inviteToken===token)inviteToken='';
+    await reload(); info('Willkommen im Familienkonto.'); return;
+  }
   if(form.dataset.form==='new'){
     const title=String(input.get('title')).trim(); if(!title)throw Error('Gib einen Zweck für den Posten ein.');
     const person=input.get('person'), paying=input.get('side')==='pay', cadence=input.get('cadence');
@@ -189,16 +290,38 @@ document.addEventListener('submit',async e=>{
 document.addEventListener('click',async e=>{
   const button=e.target.closest('button[data-do]'); if(!button)return;
   const [action,id]=button.dataset.do.split(':');
-  if(action==='close'){modal.close();return;}
   if(fetching)return;
+  if(action==='close'){modal.close();return;}
   if(action==='filter'){filter=id;render();root.querySelector(`[data-do="filter:${id}"]`)?.focus();return;}
   if(action==='new')return openNew();
+  if(action==='account')return openAccount();
   if(action==='family')return openFamily();
+  if(action==='profile')return openProfile();
+  if(action==='invite')return openInvite();
+  if(action==='copy-invite'||action==='share-invite'){
+    const field=modal.querySelector('#fk-share-link'), status=modal.querySelector('#fk-share-status');
+    if(!field||!status)return;
+    if(action==='share-invite'){
+      try{await navigator.share({title:'Familienkonto · Einladung',url:field.value});}
+      catch(error){if(error.name!=='AbortError')status.textContent='Teilen nicht möglich. Nutze „Link kopieren“.';}
+      return;
+    }
+    try{await navigator.clipboard.writeText(field.value);status.textContent='Link kopiert.';}
+    catch{
+      field.focus();field.select();
+      const copied=typeof document.execCommand==='function'&&document.execCommand('copy');
+      status.textContent=copied?'Link kopiert.':'Der Link ist markiert. Kopiere ihn über das Auswahlmenü.';
+    }
+    return;
+  }
   if(action==='detail'){const item=posts.find(x=>x.id===id);if(item)openDetail(item);return;}
   if(action==='email'){email='';login();return;}
   fetching=true; button.disabled=true;
   try{
     if(action==='reload')await reload();
+    if(action==='account-reload'){modal.close();await reload();root.querySelector('[data-do="account"]')?.focus();}
+    if(action==='ignore-invite'){inviteToken='';email='';await reload();}
+    if(action==='switch-invite-account'){const {error}=await client.auth.signOut({scope:'local'});if(error)throw error;}
     if(action==='logout'){const {error}=await client.auth.signOut({scope:'local'});if(error)throw error;}
     if(action==='resend')await sendCode(email);
     if(action==='cancel'){
