@@ -676,7 +676,7 @@ else {
       return value;
     };
     const axis = (min, max) => {
-      const a = {min, max, from: random(min, max), age: 0, duration: random(80, 135)};
+      const a = {min, max, from: random(min, max), age: 0, duration: random(70, 115)};
       a.to = next(a, a.from);
       return a;
     };
@@ -690,7 +690,7 @@ else {
         a.age -= a.duration;
         a.from = a.to;
         a.to = next(a, a.from);
-        a.duration = random(80, 135);
+        a.duration = random(70, 115);
       }
       const t = a.age / a.duration;
       const eased = t * t * (3 - 2 * t);
