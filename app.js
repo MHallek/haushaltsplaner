@@ -46,21 +46,41 @@ window.addEventListener('hashchange',()=>{
   const token=readInvitation();
   if(token&&!demo){inviteToken=token;if(client)reload().catch(error=>info(message(error)));}
 });
-const head = action => `<header class="top"><div class="brand"><img src="./icon.svg" alt=""><div><strong>Familienkonto</strong><small class="small muted">${esc(familyName||'Wer zahlt was?')}</small></div></div>${action}</header>`;
+const head = action => `<header class="top">${me?.active
+  ? '<button type="button" class="brand fk-home" data-do="fk-home" aria-label="Zur Zahlungsübersicht">'
+  : '<div class="brand">'}<img src="./icon.svg" alt=""><div><strong>Familienkonto</strong><small class="small muted">${esc(familyName||'Wer zahlt was?')}</small></div>${me?.active?'</button>':'</div>'}${action}</header>`;
 const shell = (content, action='') => `<main class="shell">${head(action)}${content}</main>`;
 const info = (message='') => { toast.textContent=message; clearTimeout(timeout); if(message) timeout=setTimeout(()=>toast.textContent='',4500); };
 function message(error){
   if(error?.code==='P0001') return error.message;
   return 'Das hat nicht geklappt. Prüfe deine Verbindung oder lade die Übersicht neu.';
 }
-function show(title,body,{variant='',leading='',headerActions=''}={}) {
+function show(title,body,{variant='',leading='',headerActions='',back='close'}={}) {
   modal.dataset.view=variant;
   modal.setAttribute('aria-labelledby','dialog-title');
-  modal.innerHTML=`<div class="stack"><div class="dialog-header">${leading||`<h2 id="dialog-title" tabindex="-1">${esc(title)}</h2>`}<div class="fk-dialog-actions">${headerActions}${btn(closeIcon,'close','subtle fk-icon-button','aria-label="Schließen"')}</div></div>${body}</div>`;
+  modal.innerHTML=`<div class="stack"><div class="dialog-header">${leading||`<h2 id="dialog-title" tabindex="-1">${esc(title)}</h2>`}<div class="fk-dialog-actions">${headerActions}${btn(svg('<path d="M19 12H5m7-7-7 7 7 7"/>','fk-back:'+back,'subtle fk-icon-button','aria-label="Zurück" title="Zurück"')}${btn(closeIcon,'close','subtle fk-icon-button','aria-label="Schließen"')}</div></div>${body}</div>`;
+  modal.scrollTop=0;
   if(!modal.open) modal.showModal();
   else modal.querySelector('#dialog-title')?.focus();
 }
 // Ein Klick zählt nur, wenn er außerhalb beginnt und endet (auch auf Mobilgeräten).
+// Familienkonto: Navigation und schlankes Admin-Menue
+function fkMayLeaveDialog(){
+  if(fetching || replacingPage || modal.querySelector(
+    '[data-fk-admin] button[data-command]:disabled, [data-fk-admin] button[type="submit"]:disabled, #fk-admin-mail button:disabled'
+  )) return false;
+  const dirty = [...modal.querySelectorAll('form input, form select, form textarea')].some(el => {
+    if(el.disabled || el.readOnly || ['hidden','button','submit'].includes(el.type)) return false;
+    if(el.type === 'checkbox' || el.type === 'radio') return el.checked !== el.defaultChecked;
+    if(el.tagName === 'SELECT') {
+      const initial = [...el.options].filter(o => o.defaultSelected).at(-1) || el.options[0];
+      return el.value !== (initial?.value ?? '');
+    }
+    return el.value !== el.defaultValue;
+  });
+  return !dirty || window.confirm('Ungespeicherte Eingaben verwerfen?');
+}
+
 function outsideDialog(e){
   if(e.target!==modal)return false;
   const rect=modal.getBoundingClientRect();
@@ -72,9 +92,9 @@ modal.addEventListener('pointercancel',()=>{startedOnBackdrop=false;});
 modal.addEventListener('click',e=>{
   const dismiss=startedOnBackdrop&&outsideDialog(e);
   startedOnBackdrop=false;
-  if(dismiss&&!fetching&&modal.open)modal.close();
+  if(dismiss&&modal.open&&fkMayLeaveDialog())modal.close();
 });
-modal.addEventListener('cancel',e=>{if(fetching)e.preventDefault();});
+modal.addEventListener('cancel',e=>{if(!fkMayLeaveDialog())e.preventDefault();});
 modal.addEventListener('close',()=>{
   startedOnBackdrop=false;
   if(!modal.open)modal.replaceChildren();
@@ -149,21 +169,21 @@ function openFamilies(){
   if(demo)return openFamily();
   const rows=families.map(f=>settingsRow(f.name,f.id===familyId?'Aktive Familie':'',`family-switch:${f.id}`)).join('');
   const add=canCreateFamily()?btn('＋ Familie erstellen','family-create','primary'):'';
-  show('Familien',`<div class="fk-account-actions">${rows}</div>${add}${btn('Zurück zum Konto','account')}`);
+  show('Familien',`<div class="fk-account-actions">${rows}</div>${add}`,{back:'account'});
 }
 function openFamily(){
   if(!me?.active)return;
   const admin=me.role==='admin';
   const invite=admin&&!demo&&familyName?btn(linkIcon,'invite','subtle fk-icon-button','aria-label="Einladungslink kopieren" title="Einladungslink kopieren"'):'';
-  show(familyName||'Familienmitglieder',`<div class="fk-member-list" aria-label="Familienmitglieder">${members.map(x=>`<div class="person"><span><strong>${esc(x.name)}</strong><br><span class="small muted">${x.role==='admin'?'Admin':'Mitglied'}${x.id===me.id?' · Du':''}${x.active?'':' · Gesperrt'}</span></span>${admin&&x.role==='member'&&x.id!==me.id?btn(x.active?'Sperren':'Freigeben',`member:${esc(x.id)}`):''}</div>`).join('')}</div>${btn(demo?'Zurück zum Konto':'Zurück zu Familien',demo?'account':'families')}`,{headerActions:invite});
+  show(familyName||'Familienmitglieder',`<div class="fk-member-list" aria-label="Familienmitglieder">${members.map(x=>`<div class="person"><span><strong>${esc(x.name)}</strong><br><span class="small muted">${x.role==='admin'?'Admin':'Mitglied'}${x.id===me.id?' · Du':''}${x.active?'':' · Gesperrt'}</span></span>${admin&&x.role==='member'&&x.id!==me.id?btn(x.active?'Sperren':'Freigeben',`member:${esc(x.id)}`):''}</div>`).join('')}</div>`,{headerActions:invite,back:demo?'account':'families'});
 }
 function openCreateFamily(){
   if(!canCreateFamily())return;
-  show('Familie erstellen',`<form class="stack" data-form="family-create"><label class="field">Familienname<input required name="name" maxlength="60" placeholder="z. B. Unsere Familie"></label><p class="form-error" role="alert"></p><button class="button primary" type="submit">Familie erstellen</button></form>${btn('Zurück zu Familien','families')}`);
+  show('Familie erstellen',`<form class="stack" data-form="family-create"><label class="field">Familienname<input required name="name" maxlength="60" placeholder="z. B. Unsere Familie"></label><p class="form-error" role="alert"></p><button class="button primary" type="submit">Familie erstellen</button></form>`,{back:'families'});
 }
 function openProfile(){
   if(!me?.active)return;
-  show('Kontoeinstellungen',`<div class="fk-account-actions">${settingsRow('Anzeigename',me.name,'profile-name')}${demo?'':`${settingsRow('E-Mail-Adresse',accountEmail,'profile-email')}${settingsRow('Passwort','','profile-password')}`}</div>${btn('Zurück zum Konto','account')}`);
+  show('Kontoeinstellungen',`<div class="fk-account-actions">${settingsRow('Anzeigename',me.name,'profile-name')}${demo?'':`${settingsRow('E-Mail-Adresse',accountEmail,'profile-email')}${settingsRow('Passwort','','profile-password')}`}</div>`,{back:'account'});
   if(!demo){
     const address=modal.querySelector('[data-do="profile-email"] .small'), actor=me.id;
     if(address)client.auth.getUser().then(({data})=>{
@@ -173,7 +193,7 @@ function openProfile(){
 }
 function openProfileName(){
   if(!me?.active)return;
-  show('Anzeigename',`<form class="stack" data-form="profile"><label class="field">Anzeigename<input required maxlength="50" name="name" autocomplete="nickname" value="${esc(me.name)}"></label><p class="form-error" role="alert"></p><button class="button primary" type="submit">Speichern</button></form>${btn('Zurück zu den Kontoeinstellungen','profile')}`);
+  show('Anzeigename',`<form class="stack" data-form="profile"><label class="field">Anzeigename<input required maxlength="50" name="name" autocomplete="nickname" value="${esc(me.name)}"></label><p class="form-error" role="alert"></p><button class="button primary" type="submit">Speichern</button></form>`,{back:'profile'});
 }
 let fkEmailRequest=null;
 function openProfileEmail(){
@@ -187,7 +207,7 @@ function openProfileEmail(){
       <p class="muted small">Noch kein Passwort? Lege es zuerst in den Kontoeinstellungen fest.</p>
       <p class="form-error" role="alert"></p>
       <button class="button primary" type="submit">Code an neue Adresse senden</button>
-    </form>${btn('Zurück zu den Kontoeinstellungen','profile')}`);
+    </form>`,{back:'profile'});
 }
 function showEmailCode(pending){
   show('Neue Adresse bestätigen',`<p class="muted small">Gib den Code aus der Mail an <strong>${esc(pending.address)}</strong> ein. Er gilt zehn Minuten. Schau auch im Spamordner nach.</p>
@@ -196,7 +216,7 @@ function showEmailCode(pending){
       <p class="form-error" role="alert"></p>
       <button class="button primary" type="submit">E-Mail-Adresse speichern</button>
       ${btn('Neu anfordern','profile-email-restart')}
-    </form>${btn('Zurück zu den Kontoeinstellungen','profile')}`);
+    </form>`,{back:'profile'});
 }
 async function changeEmail(body){
   const {data,error}=await client.functions.invoke('familienkonto-email-wechsel',{body});
@@ -208,7 +228,7 @@ async function changeEmail(body){
 }
 function openProfilePassword(){
   if(demo||!me?.active)return;
-  show('Passwort festlegen oder ändern',`<p class="muted small">Der Login per E-Mail-Code bleibt verfügbar.</p><form class="stack" data-form="profile-password"><label class="field">Neues Passwort<input required name="password" type="password" autocomplete="new-password" minlength="12"></label><label class="field">Neues Passwort wiederholen<input required name="repeat" type="password" autocomplete="new-password" minlength="12"></label><div class="stack" data-fk-password-nonce hidden><label class="field">Bestätigungscode<input name="nonce" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6,10}" maxlength="10" disabled></label>${btn('Code anfordern','password-code')}<p class="small muted" data-fk-nonce-status role="status"></p></div><p class="form-error" role="alert"></p><button class="button primary" type="submit">Passwort speichern</button></form>${btn('Zurück zu den Kontoeinstellungen','profile')}`);
+  show('Passwort festlegen oder ändern',`<p class="muted small">Der Login per E-Mail-Code bleibt verfügbar.</p><form class="stack" data-form="profile-password"><label class="field">Neues Passwort<input required name="password" type="password" autocomplete="new-password" minlength="12"></label><label class="field">Neues Passwort wiederholen<input required name="repeat" type="password" autocomplete="new-password" minlength="12"></label><div class="stack" data-fk-password-nonce hidden><label class="field">Bestätigungscode<input name="nonce" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6,10}" maxlength="10" disabled></label>${btn('Code anfordern','password-code')}<p class="small muted" data-fk-nonce-status role="status"></p></div><p class="form-error" role="alert"></p><button class="button primary" type="submit">Passwort speichern</button></form>`,{back:'profile'});
 }
 function openPasswordLogin(address=''){
   root.innerHTML=shell(`<section class="panel login stack"><h1>Mit Passwort anmelden</h1><form class="stack" data-form="password-login"><label class="field">E-Mail-Adresse<input required name="email" type="email" autocomplete="username" maxlength="254" value="${esc(address)}"></label><label class="field">Passwort<input required name="password" type="password" autocomplete="current-password"></label><p class="form-error" role="alert"></p><button class="button primary" type="submit">Anmelden</button>${btn('Stattdessen E-Mail-Code','email')}</form></section>`);
@@ -334,19 +354,19 @@ function readInvitation(){
 function showInvitation(session){
   const address=session.user.email??'';
   const shared=fkShareTokenPattern.test(inviteToken);
-  root.innerHTML=shell(`<section class="panel login stack"><h1>Einladung annehmen</h1>
+  root.innerHTML=shell(`<section class="panel login stack"><h1>Möchtest du der Familie beitreten?</h1>
     <p class="muted">Du bist als <strong>${esc(address)}</strong> angemeldet. ${shared?'Wähle einen Anzeigenamen für deine Familie.':'Die Einladung funktioniert nur mit der E-Mail-Adresse, für die sie erstellt wurde.'}</p>
     <form class="stack" data-form="invite-accept">
       ${shared?'<label class="field">Dein Anzeigename<input name="name" required maxlength="50" autocomplete="nickname" placeholder="z. B. Mama"></label>':''}
-      <p class="form-error" role="alert"></p><button class="button primary" type="submit">Familienkonto beitreten</button>
-    </form>${btn('Konto wechseln','switch-invite-account')}${btn('Ohne Einladung weiter','ignore-invite')}
+      <p class="form-error" role="alert"></p><button class="button primary" type="submit">Ja, beitreten</button>
+    </form><div class="split">${btn('Jetzt nicht','ignore-invite')}${btn('Konto wechseln','switch-invite-account')}</div>
     </section>`);
 }
 function login(nextMessage=''){
   me=null; posts=[]; members=[];
-  root.innerHTML=shell(`<section class="panel login stack"><p class="label">Privater Familienbereich</p><h1>${inviteToken?'Einladung zum Familienkonto':'Anmelden'}</h1><p class="muted">${email?'Gib den Code aus deiner E-Mail ein. Schau auch im Spamordner nach.':inviteToken?(fkShareTokenPattern.test(inviteToken)?'Gib deine E-Mail-Adresse ein. Wir schicken dir einen Einmalcode.':'Melde dich mit der E-Mail-Adresse an, für die du eingeladen wurdest.'):'Melde dich mit der E-Mail-Adresse an, die für dich eingerichtet wurde.'}</p>${inviteToken?btn('Zur normalen Anmeldung','ignore-invite'):''}
+  root.innerHTML=shell(`<section class="panel login stack"><p class="label">Privater Familienbereich</p><h1>${inviteToken?(email?'E-Mail bestätigen':'Konto einrichten'):'Anmelden'}</h1><p class="muted">${email?'Gib den Code aus deiner E-Mail ein. Schau auch im Spamordner nach.':inviteToken?(fkShareTokenPattern.test(inviteToken)?'Gib deine E-Mail-Adresse ein. Wir schicken dir einen Einmalcode. Hast du schon ein Konto, verwende dieselbe Adresse.':'Melde dich mit der E-Mail-Adresse an, für die du eingeladen wurdest.'):'Melde dich mit der E-Mail-Adresse an, die für dich eingerichtet wurde.'}</p>
     ${nextMessage?`<p class="notice neutral small">${esc(nextMessage)}</p>`:''}
-    ${email?`<form class="stack" data-form="verify"><label class="field">Einmalcode für ${esc(email)}<input required name="code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6,10}" minlength="6" maxlength="10"></label><p class="form-error" role="alert"></p><button class="button primary" type="submit">Anmelden</button><div class="split">${btn('Code erneut anfordern','resend')}${btn('Adresse ändern','email')}</div></form>`:`<form class="stack" data-form="email"><label class="field">E-Mail-Adresse<input required name="email" type="email" autocomplete="email" maxlength="254" placeholder="name@beispiel.de"></label><p class="form-error" role="alert"></p><button class="button primary" type="submit">Einmalcode anfordern</button>${!inviteToken?btn('Mit Passwort anmelden','password-login'):''}</form>`}</section>`);
+    ${email?`<form class="stack" data-form="verify"><label class="field">Einmalcode für ${esc(email)}<input required name="code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6,10}" minlength="6" maxlength="10"></label><p class="form-error" role="alert"></p><button class="button primary" type="submit">${inviteToken?'Code bestätigen':'Anmelden'}</button><div class="split">${btn('Code erneut anfordern','resend')}${btn('Adresse ändern','email')}</div></form>`:`<form class="stack" data-form="email"><label class="field">E-Mail-Adresse<input required name="email" type="email" autocomplete="email" maxlength="254" placeholder="name@beispiel.de"></label><p class="form-error" role="alert"></p><button class="button primary" type="submit">Einmalcode anfordern</button>${!inviteToken?btn('Mit Passwort anmelden','password-login'):''}</form>`}</section>`);
 }
 function demoLoad(id=me?.id||'you'){
   me=demoPeople.find(x=>x.id===id&&x.active)||demoPeople[0]; members=demoPeople.slice();
@@ -553,10 +573,25 @@ document.addEventListener('click',async e=>{
   const button=e.target.closest('button[data-do]'); if(!button)return;
   const [action,id]=button.dataset.do.split(':');
   if(fetching||replacingPage)return;
-  if(action==='close'){modal.close();return;}
+  if(action==='close'||action==='fk-back'||action==='fk-home'){
+    if(modal.open && !fkMayLeaveDialog()) return;
+    if(action==='fk-back' && me?.active){
+      if(id==='account') return openAccount();
+      if(id==='families') return openFamilies();
+      if(id==='profile') return openProfile();
+    }
+    if(modal.open) modal.close();
+    if(action==='fk-home' && me?.active){
+      filter='all';
+      render();
+      window.scrollTo(0,0);
+      root.querySelector('[data-do="fk-home"]')?.focus({preventScroll:true});
+    }
+    return;
+  }
   if(action==='filter'){filter=id;render();root.querySelector(`[data-do="filter:${id}"]`)?.focus();return;}
   if(action==='new')return openNew();
-  if(action==='fk-admin')return fkOpenAdmin();
+  if(action==='fk-admin'){if(!modal.querySelector('[data-fk-admin]')||fkMayLeaveDialog())return fkOpenAdmin();return;}
   if(action==='fk-mail')return fkOpenMail();
   if(action==='account')return openAccount();
   if(action==='family')return openFamily();
@@ -573,7 +608,7 @@ document.addEventListener('click',async e=>{
   if(action==='profile')return openProfile();
   if(action==='family-create')return openCreateFamily();
   if(action==='profile-name')return openProfileName();
-  if(action==='profile-email-restart'){fkEmailRequest=null;return openProfileEmail();}
+  if(action==='profile-email-restart'){if(!fkMayLeaveDialog())return;fkEmailRequest=null;return openProfileEmail();}
   if(action==='profile-email')return openProfileEmail();
   if(action==='profile-password')return openProfilePassword();
   if(action==='password-login'&&!inviteToken)return openPasswordLogin(button.form?.elements.email.value||'');
@@ -654,7 +689,7 @@ else {
       auth:{detectSessionInUrl:false,storageKey:`familienkonto-${new URL(config.url).host}-auth-v1`}
     });
     client.auth.onAuthStateChange((event,session)=>{
-      if(event==='INITIAL_SESSION'||event==='SIGNED_OUT'||(event==='SIGNED_IN'&&session?.user.id!==me?.id))setTimeout(()=>load(session),0);
+      if(event==='INITIAL_SESSION'||event==='SIGNED_OUT'||(event==='SIGNED_IN'&&session?.user.id!==fkActor))setTimeout(()=>load(session),0);
     });
   }catch{
     root.innerHTML=shell(`<section class="panel login stack"><h1>Einrichtung fehlt</h1><p class="muted">Prüfe Projektdaten in <code>config.js</code> und führe <code>npm run vendor</code> aus. Die genauen Schritte stehen in der README.</p></section>`);
@@ -755,14 +790,17 @@ const fkAdminApi = (command, data = {}) => familyData('fk_app_admin_ui', {
 const fkWhen = value => value ? new Date(value).toLocaleString('de-DE', {
   dateStyle:'short',timeStyle:'short'
 }) : 'noch nie';
-const fkOnline = u => u.deleting ? 'Löschung ausstehend' : u.blocked || u.inactive ? 'Gesperrt' :
-  u.seen && Date.now()-Date.parse(u.seen)<120000 ? '● Online' : 'Offline';
+const fkPresence = u => {
+  const online = !u.deleting && !u.blocked && !u.inactive &&
+    !!u.seen && Date.now()-Date.parse(u.seen)<120000;
+  const last = u.seen || u.signed;
+  return `<span class="fk-presence-dot" data-online="${online}" aria-hidden="true"></span><span class="sr-only">${online?'Online':'Offline'}</span>${last?`<time datetime="${esc(last)}">${esc(fkWhen(last))}</time>`:'–'}`;
+};
 const fkAppMenu = () => demo ? '' :
   `<div data-fk-app-menu class="fk-account-actions">${fkAppItems()}</div>`;
 function fkAppItems(){
   return (fkState?.admin ? settingsRow('Admin-Dashboard','Konten und Familien verwalten','fk-admin') : '') +
-    (fkState?.mail ? settingsRow('E-Mail-Wechsel bestätigen',fkState.mail.email,'fk-mail') : '') +
-    '<p class="small muted">Die App-Leitung sieht deinen letzten Besuch und die Art deiner letzten Aktion, keine Zahlungsdetails.</p>';
+    (fkState?.mail ? settingsRow('E-Mail-Wechsel bestätigen',fkState.mail.email,'fk-mail') : '');
 }
 function fkAttachSession(session){
   const next = session?.user.id ?? null;
@@ -807,7 +845,7 @@ async function fkOpenAdmin(){
   if(demo || !fkState?.admin) return;
   const actor = fkActor;
   show('Admin-Dashboard',`<div data-fk-admin class="stack" aria-label="Kontenübersicht"><p role="status">Konten werden geladen …</p></div>`,
-    {headerActions:btn(svg('<path d="M20 7v5h-5M4 17v-5h5M6 8a7 7 0 0 1 12-2l2 6M4 12l2 6a7 7 0 0 0 12-2"/>'),
+    {back:'account',headerActions:btn(svg('<path d="M20 7v5h-5M4 17v-5h5M6 8a7 7 0 0 1 12-2l2 6M4 12l2 6a7 7 0 0 0 12-2"/>'),
     'fk-admin','subtle fk-icon-button','aria-label="Übersicht neu laden"')});
   const view = modal.querySelector('[data-fk-admin]');
   const here = () => view.isConnected && modal.open && fkActor === actor;
@@ -817,9 +855,12 @@ async function fkOpenAdmin(){
   if(!here()) return;
 
   const people = result.users;
-  const edit = (key,label,value) => {
+  const edit = (key,label,value,locked=false) => {
     const mail = key==='mail-start';
-    return `<form class="stack" data-kind="${key}" hidden><label class="field">${label}<input type="${mail?'email':'text'}" name="value" value="${esc(value)}" maxlength="${mail?254:50}" autocomplete="off" required></label><div class="split"><button class="button primary" type="submit">${mail?'Code senden':'Speichern'}</button><button class="button" type="button" data-edit-cancel>Abbrechen</button></div></form>`;
+    return `<form class="fk-admin-inline" data-kind="${key}">
+      <input type="${mail?'email':'text'}" name="value" aria-label="${label}" placeholder="${label}" value="${esc(value)}" maxlength="${mail?254:50}" autocomplete="off" ${mail?'autocapitalize="none" spellcheck="false"':''} ${locked?'readonly':'required'}>
+      ${locked?'':`<div class="split" data-fk-edit-actions hidden><button class="button primary" type="submit">${mail?'Code senden':'Speichern'}</button><button class="button" type="button" data-edit-cancel>Abbrechen</button></div>`}
+    </form>`;
   };
   const icon = (key,label) => `<button type="button" class="button subtle danger fk-icon-button" data-command="${key}" title="${label}" aria-label="${label}">${fkAdminGlyph[key]}</button>`;
   view.innerHTML = `<label class="field">Konten suchen<input type="search" data-fk-search placeholder="Name, E-Mail oder Familie"></label>
@@ -827,11 +868,8 @@ async function fkOpenAdmin(){
     ${people.map(u => `<article class="panel stack" data-fk-account="${esc(u.id)}">
       ${u.admin || u.blocked || u.inactive
         ? `<div class="fk-admin-text"><strong>${esc(u.name || 'Ohne Profil')}</strong><br>${esc(u.email || '–')}</div>`
-        : `<div class="fk-account-actions"><button class="button subtle fk-settings-row" type="button" data-edit="rename"><span>${esc(u.name || 'Anzeigenamen setzen')}</span>${chevron}</button>
-           <button class="button subtle fk-settings-row" type="button" data-edit="mail-start" ${u.confirmed?'':'disabled'}><span>${esc(u.email || 'Keine E-Mail')}</span>${chevron}</button></div>
-           ${edit('rename','Anzeigename',u.name)}${edit('mail-start','Neue E-Mail-Adresse',u.email)}`}
-      <p class="small muted" data-fk-presence>${esc(fkOnline(u))} · Letzter Besuch: ${esc(fkWhen(u.seen))}</p>
-      <p class="small muted">Letzte Aktion: ${esc(u.action || (u.signed?'Anmeldung':'–'))}${u.action_at || u.signed?' · '+esc(fkWhen(u.action_at || u.signed)):''}</p>
+        : `<div class="fk-account-actions">${edit('rename','Anzeigename',u.name)}${edit('mail-start','E-Mail-Adresse',u.email,!u.confirmed)}</div>`}
+      <p class="small muted" data-fk-presence>${fkPresence(u)}</p>
       <div class="fk-account-actions"><p class="small muted">${u.admin?'App-Admin · ':''}${!u.confirmed?'E-Mail unbestätigt · ':''}${u.groups.length?'Familien:':'Keine Familie'}</p>
         ${u.groups.map(g=>`<p class="small fk-admin-text">${esc(g.name)} · ${g.role==='admin'?'Familienadmin':'Mitglied'}${g.active?'':' · gesperrt'}</p>
           ${!u.admin && !u.blocked && !u.inactive && u.confirmed && g.active && g.role==='member'
@@ -839,7 +877,7 @@ async function fkOpenAdmin(){
       </div>
       ${u.admin?'':`<div class="row">${u.deleting?'':u.blocked?icon('unban','App-Sperre aufheben'):icon('ban','App-Zugang sperren')}${icon('delete',u.deleting?'Löschung wiederholen':'Konto löschen')}</div>`}
     </article>`).join('')}
-    <details><summary>Admin-Protokoll</summary>${result.log.map(x=>`<p class="small muted">${esc(fkWhen(x.at))} · ${esc(x.action)} · ${esc(x.who)}</p>`).join('') || '<p class="small muted">Noch keine Änderungen.</p>'}</details>`;
+`;
 
   const status = view.querySelector('[data-fk-admin-status]');
   const search = view.querySelector('[data-fk-search]');
@@ -857,14 +895,14 @@ async function fkOpenAdmin(){
   view.addEventListener('click', async e => {
     const b=e.target.closest('button'), card=b?.closest('[data-fk-account]');
     if(!card || busy) return;
-    if(b.hasAttribute('data-edit-cancel')) { b.form.reset(); b.form.hidden=true; return; }
-    if(b.dataset.edit){
-      const form=card.querySelector(`form[data-kind="${b.dataset.edit}"]`);
-      view.querySelectorAll('form').forEach(f=>{ f.hidden=f!==form; });
-      form.elements.value.focus(); form.elements.value.select(); return;
+    if(b.hasAttribute('data-edit-cancel')) {
+      b.form.reset();
+      b.form.querySelector('[data-fk-edit-actions]').hidden=true;
+      b.form.elements.namedItem('value').focus();
+      return;
     }
     const action=b.dataset.command;
-    if(!action) return;
+    if(!action || !fkMayLeaveDialog()) return;
     if(action==='delete'){
       if(window.prompt('Login unwiderruflich entfernen? Zahlungen bleiben erhalten. Tippe LÖSCHEN ein.')!=='LÖSCHEN') return;
     } else if(!window.confirm((b.getAttribute('aria-label') || b.textContent.trim())+'?')) return;
@@ -879,10 +917,17 @@ async function fkOpenAdmin(){
     finally { busy=false; b.disabled=false; }
   });
 
+  view.addEventListener('input', e => {
+    const field=e.target, form=field.form;
+    const actions=form?.querySelector('[data-fk-edit-actions]');
+    if(actions && field.name==='value') actions.hidden=field.value===field.defaultValue;
+  });
+
   view.addEventListener('submit', async e => {
     e.preventDefault();
     const form=e.target;
-    if(busy || !form.dataset.kind) return;
+    const field=form.elements.namedItem('value');
+    if(busy || !form.dataset.kind || !field || field.readOnly || field.value.trim()===field.defaultValue.trim()) return;
     busy=true;
     const button=form.querySelector('[type="submit"]'); button.disabled=true;
     const target=form.closest('[data-fk-account]').dataset.fkAccount;
@@ -890,10 +935,17 @@ async function fkOpenAdmin(){
       const value=form.elements.value.value.trim();
       if(form.dataset.kind==='rename'){
         await fkAdminApi('rename',{target,value});
-        if(here()) await fkOpenAdmin();
+        if(here()){
+          field.defaultValue=value;
+          field.value=value;
+          form.querySelector('[data-fk-edit-actions]').hidden=true;
+          const person=people.find(u=>u.id===target);
+          if(person) person.name=value;
+          status.textContent='Anzeigename gespeichert.';
+        }
       } else {
         await fkAdminEdge({action:'mail-start',target,email:value});
-        if(here()){ form.hidden=true; status.textContent='Code an die neue Adresse gesendet. Die alte bleibt bis zur Bestätigung aktiv.'; }
+        if(here()){ form.reset(); form.querySelector('[data-fk-edit-actions]').hidden=true; status.textContent='Code an die neue Adresse gesendet. Die alte bleibt bis zur Bestätigung aktiv.'; }
       }
     } catch(error){ if(here()) status.textContent=error.message || 'Änderung fehlgeschlagen.'; }
     finally { busy=false; button.disabled=false; }
@@ -907,7 +959,7 @@ async function fkOpenAdmin(){
         if(!here()) return;
         for(const card of view.querySelectorAll('[data-fk-account]')){
           const u=users.find(x=>x.id===card.dataset.fkAccount);
-          if(u) card.querySelector('[data-fk-presence]').textContent=`${fkOnline(u)} · Letzter Besuch: ${fkWhen(u.seen)}`;
+          if(u) card.querySelector('[data-fk-presence]').innerHTML=fkPresence(u);
         }
       } catch {}
     }
@@ -919,7 +971,7 @@ async function fkOpenAdmin(){
 function fkOpenMail(){
   const item=fkState?.mail, actor=fkActor;
   if(!item) return;
-  show('Neue E-Mail bestätigen',`<p class="small muted">Gib den Code aus der Mail an ${esc(item.email)} ein.</p><form id="fk-admin-mail" class="stack"><label class="field">Achtstelliger Code<input required name="code" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" autocomplete="one-time-code"></label><p class="form-error" role="alert"></p><button class="button primary">Adresse bestätigen</button></form>`);
+  show('Neue E-Mail bestätigen',`<p class="small muted">Gib den Code aus der Mail an ${esc(item.email)} ein.</p><form id="fk-admin-mail" class="stack"><label class="field">Achtstelliger Code<input required name="code" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" autocomplete="one-time-code"></label><p class="form-error" role="alert"></p><button class="button primary">Adresse bestätigen</button></form>`,{back:'account'});
   const form=modal.querySelector('#fk-admin-mail');
   form.addEventListener('submit', async e => {
     e.preventDefault();
