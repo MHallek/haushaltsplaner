@@ -26,9 +26,7 @@ jobs:
         run: |
           if [ -f package-lock.json ]; then npm ci; else npm install; fi
           npm run vendor
-          mkdir -p dist/vendor
-          cp index.html app.js config.js style.css icon.svg icon-192.png icon-512.png manifest.webmanifest dist/
-          cp vendor/supabase.mjs dist/vendor/
+          node build-pages.cjs
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist

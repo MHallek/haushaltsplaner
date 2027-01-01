@@ -11,3 +11,13 @@
 .fk-member-list .person>span{min-width:0;overflow-wrap:anywhere}
 .fk-start-title{margin:0}
 .fk-dash-footer{padding-block:14px;text-align:center}
+
+/* Familienkonto: rahmenloses Kontomenü mit Profil als Kopfzeile */
+#dialog[data-view="account"]{border:0}
+.fk-dialog-actions{display:flex;align-items:center;gap:6px;flex:none}
+.fk-account-profile.button{min-width:0;flex:1;display:flex;align-items:center;justify-content:flex-start;gap:12px;text-align:left;padding:8px;background:transparent;border:0}
+.fk-account-profile.button:hover{background:var(--panel2,var(--panel))}
+.fk-account-profile>span:last-child,.fk-settings-row>span{min-width:0;overflow-wrap:anywhere}
+.fk-account-profile strong,.fk-account-profile .small,.fk-settings-row strong,.fk-settings-row .small{display:block}
+.fk-settings-row.button{width:100%;justify-content:space-between;display:flex;align-items:center;gap:12px;text-align:left;padding:12px 14px;min-height:48px}
+.fk-settings-row svg{width:18px;height:18px;flex:none}

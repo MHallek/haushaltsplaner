@@ -32,7 +32,16 @@ const btn = (label,action,cls='subtle',more='') => `<button type="button" class=
 const svg = body => `<svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
 const personIcon = svg('<circle cx="12" cy="8" r="3.4"/><path d="M5 20v-1.5a7 7 0 0 1 14 0V20"/>');
 const closeIcon = svg('<path d="m6 6 12 12M18 6 6 18"/>');
+let familyName=demo?'Beispielfamilie':undefined, accountEmail='';
 let inviteToken=readInvitation();
+function clearMailCallback(){
+  const part=new URLSearchParams(location.hash.slice(1));
+  // Supabase bestätigt den Link serverseitig. Die App übernimmt keine Sitzung aus dem Link.
+  if(part.get('type')==='email_change'||part.has('access_token')||part.has('refresh_token')||part.has('error_code')){
+    history.replaceState(history.state,'',location.pathname+location.search);
+  }
+}
+clearMailCallback();
 window.addEventListener('hashchange',()=>{
   const token=readInvitation();
   if(token&&!demo){inviteToken=token;if(client)reload().catch(error=>info(message(error)));}
@@ -44,11 +53,12 @@ function message(error){
   if(error?.code==='P0001') return error.message;
   return 'Das hat nicht geklappt. Prüfe deine Verbindung oder lade die Übersicht neu.';
 }
-function show(title,body) {
+function show(title,body,{variant='',leading='',headerActions=''}={}) {
+  modal.dataset.view=variant;
   modal.setAttribute('aria-labelledby','dialog-title');
-  modal.innerHTML=`<div class="stack"><div class="dialog-header"><h2 id="dialog-title" tabindex="-1">${esc(title)}</h2>${btn(closeIcon,'close','subtle fk-icon-button','aria-label="Schließen"')}</div>${body}</div>`;
+  modal.innerHTML=`<div class="stack"><div class="dialog-header">${leading||`<h2 id="dialog-title" tabindex="-1">${esc(title)}</h2>`}<div class="fk-dialog-actions">${headerActions}${btn(closeIcon,'close','subtle fk-icon-button','aria-label="Schließen"')}</div></div>${body}</div>`;
   if(!modal.open) modal.showModal();
-  else modal.querySelector('#dialog-title').focus();
+  else modal.querySelector('#dialog-title')?.focus();
 }
 // Ein Klick zählt nur, wenn er außerhalb beginnt und endet (auch auf Mobilgeräten).
 function outsideDialog(e){
@@ -121,34 +131,63 @@ function openDetail(p){
   show(p.title,`<p class="muted">${esc(direction(p))} · Fällig am ${fullDay(p.due)}${p.series_id?' · Serientermin':''}</p>
     <div class="panel"><p class="small muted">${p.cancelled?'Storniert':'Offener Rest'}</p><strong class="sum">${money(p.cancelled?p.amount:available(p))}</strong><p class="small muted">${money(p.amount)} ursprünglich</p></div>${action}${log?`<hr class="rule"><div><h2>Zahlungsverlauf</h2>${log}</div>`:''}`);
 }
+const linkIcon = svg('<path d="M10 13a4 4 0 0 0 6 .4l4-4a4 4 0 0 0-5.7-5.7l-2 2m1.7 5.3a4 4 0 0 0-6-.4l-4 4a4 4 0 0 0 5.7 5.7l2-2"/>');
+const chevron = svg('<path d="m9 6 6 6-6 6"/>');
+const settingsRow = (title, secondary, action) => btn(`<span><strong>${esc(title)}</strong>${secondary?`<span class="small muted">${esc(secondary)}</span>`:''}</span>${chevron}`,action,'subtle fk-settings-row');
 function openAccount(){
+  if(!me?.active)return;
   const role=me.role==='admin'?'Admin':'Mitglied';
-  show('Konto & Einstellungen',`<div class="panel fk-account-who"><div class="fk-account-avatar" aria-hidden="true">${personIcon}</div><div><strong>${esc(me.name)}</strong><p class="small muted">${role}</p></div></div>
-    <div class="fk-account-actions" aria-label="Kontomenü">
-      ${btn('Anzeigenamen ändern','profile','subtle fk-menu-item')}
-      ${btn('Familienmitglieder','family','subtle fk-menu-item')}
-      ${!demo&&me.role==='admin'?btn('Person einladen','invite','subtle fk-menu-item'):''}
-      ${!demo?btn('Übersicht aktualisieren','account-reload','subtle fk-menu-item'):''}
-    </div>
-    ${demo?`<label class="field">Demo-Person wechseln<select id="demo-user">${demoPeople.filter(x=>x.active).map(x=>`<option ${x.id===me.id?'selected':''} value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</select></label>`:btn('Abmelden','logout','subtle danger fk-menu-item')}`);
+  const profile=`<button id="dialog-title" type="button" class="button fk-account-profile" data-do="profile" aria-label="${esc(me.name)} · ${role} · Kontoeinstellungen"><span class="fk-account-avatar">${personIcon}</span><span><strong>${esc(me.name)}</strong><span class="small muted">${role}</span></span></button>`;
+  const familyEntry=familyName===null
+    ? (me.role==='admin'?settingsRow('Familie erstellen','','family-create'):'<p class="muted small">Dein Familienadmin kann die Familie einrichten.</p>')
+    : settingsRow(familyName||'Familienmitglieder',familyName?'Familienmitglieder':'','family');
+  show('',`<div class="fk-account-actions">${familyEntry}</div>
+    ${demo?`<label class="field">Demo-Person wechseln<select id="demo-user">${demoPeople.filter(x=>x.active).map(x=>`<option ${x.id===me.id?'selected':''} value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</select></label>`:btn('Abmelden','logout','subtle danger fk-menu-item')}`,{variant:'account',leading:profile});
   modal.querySelector('#demo-user')?.addEventListener('change',e=>{ modal.close(); demoLoad(e.target.value); });
 }
 function openFamily(){
+  if(!me?.active)return;
   const admin=me.role==='admin';
-  show('Familienmitglieder',`${admin?'<p class="muted small">Hier kannst du den Zugang bestehender Mitglieder sperren oder wieder freigeben.</p>':''}
-    <div class="fk-member-list">${members.map(x=>`<div class="person"><span><strong>${esc(x.name)}</strong><br><span class="small muted">${x.role==='admin'?'Admin':'Mitglied'}${x.id===me.id?' · Du':''}${x.active?'':' · Gesperrt'}</span></span>${admin&&x.role==='member'&&x.id!==me.id?btn(x.active?'Sperren':'Freigeben',`member:${esc(x.id)}`):''}</div>`).join('')}</div>${btn('Zurück zum Konto','account')}`);
+  const invite=admin&&!demo&&familyName?btn(linkIcon,'invite','subtle fk-icon-button','aria-label="Einladungslink erstellen" title="Einladungslink erstellen"'):'';
+  show(familyName||'Familienmitglieder',`<div class="fk-member-list" aria-label="Familienmitglieder">${members.map(x=>`<div class="person"><span><strong>${esc(x.name)}</strong><br><span class="small muted">${x.role==='admin'?'Admin':'Mitglied'}${x.id===me.id?' · Du':''}${x.active?'':' · Gesperrt'}</span></span>${admin&&x.role==='member'&&x.id!==me.id?btn(x.active?'Sperren':'Freigeben',`member:${esc(x.id)}`):''}</div>`).join('')}</div>${btn('Zurück zum Konto','account')}`,{headerActions:invite});
+}
+function openCreateFamily(){
+  if(demo||me?.role!=='admin'||familyName!==null)return;
+  show('Familie erstellen',`<form class="stack" data-form="family-create"><label class="field">Familienname<input required name="name" maxlength="60" placeholder="z. B. Unsere Familie"></label><p class="form-error" role="alert"></p><button class="button primary" type="submit">Familie erstellen</button></form>${btn('Zurück zum Konto','account')}`);
 }
 function openProfile(){
-  show('Anzeigenamen ändern',`<form class="stack" data-form="profile"><label class="field">Anzeigename<input required maxlength="50" name="name" value="${esc(me.name)}"></label><p class="form-error" role="alert"></p><button class="button primary" type="submit">Speichern</button></form>${btn('Zurück zum Konto','account')}`);
+  if(!me?.active)return;
+  show('Kontoeinstellungen',`<div class="fk-account-actions">${settingsRow('Anzeigename',me.name,'profile-name')}${demo?'':`${settingsRow('E-Mail-Adresse',accountEmail,'profile-email')}${settingsRow('Passwort','','profile-password')}`}</div>${btn('Zurück zum Konto','account')}`);
+  if(!demo){
+    const address=modal.querySelector('[data-do="profile-email"] .small'), actor=me.id;
+    if(address)client.auth.getUser().then(({data})=>{
+      if(data.user?.id===actor&&me?.id===actor){accountEmail=data.user.email||'';if(address.isConnected)address.textContent=accountEmail;}
+    }).catch(()=>{});
+  }
+}
+function openProfileName(){
+  if(!me?.active)return;
+  show('Anzeigename',`<form class="stack" data-form="profile"><label class="field">Anzeigename<input required maxlength="50" name="name" autocomplete="nickname" value="${esc(me.name)}"></label><p class="form-error" role="alert"></p><button class="button primary" type="submit">Speichern</button></form>${btn('Zurück zu den Kontoeinstellungen','profile')}`);
+}
+function openProfileEmail(){
+  if(demo||!me?.active)return;
+  show('E-Mail-Adresse ändern',`<p class="muted small">Aktuell: <strong>${esc(accountEmail||'nicht verfügbar')}</strong></p><form class="stack" data-form="profile-email"><label class="field">Neue E-Mail-Adresse<input required maxlength="254" name="email" type="email" autocomplete="email" autocapitalize="none"></label><p class="form-error" role="alert"></p><button class="button primary" type="submit">Bestätigungslinks anfordern</button></form>${btn('Zurück zu den Kontoeinstellungen','profile')}`);
+}
+function openProfilePassword(){
+  if(demo||!me?.active)return;
+  show('Passwort festlegen oder ändern',`<p class="muted small">Der Login per E-Mail-Code bleibt verfügbar.</p><form class="stack" data-form="profile-password"><label class="field">Neues Passwort<input required name="password" type="password" autocomplete="new-password" minlength="12"></label><label class="field">Neues Passwort wiederholen<input required name="repeat" type="password" autocomplete="new-password" minlength="12"></label><div class="stack" data-fk-password-nonce hidden><label class="field">Bestätigungscode<input name="nonce" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6,10}" maxlength="10" disabled></label>${btn('Code anfordern','password-code')}<p class="small muted" data-fk-nonce-status role="status"></p></div><p class="form-error" role="alert"></p><button class="button primary" type="submit">Passwort speichern</button></form>${btn('Zurück zu den Kontoeinstellungen','profile')}`);
+}
+function openPasswordLogin(address=''){
+  root.innerHTML=shell(`<section class="panel login stack"><h1>Mit Passwort anmelden</h1><form class="stack" data-form="password-login"><label class="field">E-Mail-Adresse<input required name="email" type="email" autocomplete="username" maxlength="254" value="${esc(address)}"></label><label class="field">Passwort<input required name="password" type="password" autocomplete="current-password"></label><p class="form-error" role="alert"></p><button class="button primary" type="submit">Anmelden</button>${btn('Stattdessen E-Mail-Code','email')}</form></section>`);
 }
 function openInvite(){
-  if(demo||me?.role!=='admin')return;
-  show('Person einladen',`<p class="muted small">Der Link gilt sieben Tage und kann einmal mit der angegebenen E-Mail-Adresse angenommen werden. Ein neuer Link für dieselbe Adresse ersetzt den alten.</p>
+  if(demo||me?.role!=='admin'||!familyName)return;
+  show('Einladungslink erstellen',`<p class="muted small">Der Link gilt sieben Tage und kann einmal mit der angegebenen E-Mail-Adresse angenommen werden. Ein neuer Link für dieselbe Adresse ersetzt den alten.</p>
     <form class="stack" data-form="invite-create">
       <label class="field">Anzeigename<input required name="name" maxlength="50" placeholder="z. B. Mama"></label>
       <label class="field">E-Mail-Adresse<input required name="email" type="email" maxlength="254" placeholder="name@beispiel.de" autocomplete="off" autocapitalize="none"></label>
       <p class="form-error" role="alert"></p><button class="button primary" type="submit">Link erstellen</button>
-    </form>${btn('Zurück zum Konto','account')}`);
+    </form>${btn('Zurück zur Familie','family')}`);
 }
 function inviteLink(token){
   const url=new URL(location.pathname,location.origin);
@@ -168,7 +207,7 @@ async function createInvitation(input){
   const url=inviteLink(data.token);
   show('Einladungslink teilen',`<p class="muted small">Schick den Link an <strong>${esc(address)}</strong>. Die Person meldet sich dort mit ihrem E-Mail-Code an.</p>
     <label class="field">Einladungslink<input id="fk-share-link" type="text" readonly value="${esc(url)}" spellcheck="false" autocomplete="off"></label>
-    <div class="split">${btn('Link kopieren','copy-invite','primary')}${typeof navigator.share==='function'?btn('Teilen …','share-invite'):''}</div><p id="fk-share-status" class="small muted" role="status"></p>${btn('Zurück zum Konto','account')}`);
+    <div class="split">${btn('Link kopieren','copy-invite','primary')}${typeof navigator.share==='function'?btn('Teilen …','share-invite'):''}</div><p id="fk-share-status" class="small muted" role="status"></p>${btn('Zurück zur Familie','family')}`);
 }
 function readInvitation(){
   const hash=location.hash;
@@ -190,14 +229,15 @@ function login(nextMessage=''){
   me=null; posts=[]; members=[];
   root.innerHTML=shell(`<section class="panel login stack"><p class="label">Privater Familienbereich</p><h1>${inviteToken?'Einladung zum Familienkonto':'Anmelden'}</h1><p class="muted">${email?'Gib den Code aus deiner E-Mail ein. Schau auch im Spamordner nach.':inviteToken?'Melde dich mit der E-Mail-Adresse an, für die du eingeladen wurdest.':'Melde dich mit der E-Mail-Adresse an, die für dich eingerichtet wurde.'}</p>${inviteToken?btn('Zur normalen Anmeldung','ignore-invite'):''}
     ${nextMessage?`<p class="notice neutral small">${esc(nextMessage)}</p>`:''}
-    ${email?`<form class="stack" data-form="verify"><label class="field">Einmalcode für ${esc(email)}<input required name="code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6,10}" minlength="6" maxlength="10"></label><p class="form-error" role="alert"></p><button class="button primary" type="submit">Anmelden</button><div class="split">${btn('Code erneut anfordern','resend')}${btn('Adresse ändern','email')}</div></form>`:`<form class="stack" data-form="email"><label class="field">E-Mail-Adresse<input required name="email" type="email" autocomplete="email" maxlength="254" placeholder="name@beispiel.de"></label><p class="form-error" role="alert"></p><button class="button primary" type="submit">Einmalcode anfordern</button></form>`}</section>`);
+    ${email?`<form class="stack" data-form="verify"><label class="field">Einmalcode für ${esc(email)}<input required name="code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6,10}" minlength="6" maxlength="10"></label><p class="form-error" role="alert"></p><button class="button primary" type="submit">Anmelden</button><div class="split">${btn('Code erneut anfordern','resend')}${btn('Adresse ändern','email')}</div></form>`:`<form class="stack" data-form="email"><label class="field">E-Mail-Adresse<input required name="email" type="email" autocomplete="email" maxlength="254" placeholder="name@beispiel.de"></label><p class="form-error" role="alert"></p><button class="button primary" type="submit">Einmalcode anfordern</button>${!inviteToken?btn('Mit Passwort anmelden','password-login'):''}</form>`}</section>`);
 }
 function demoLoad(id=me?.id||'you'){
   me=demoPeople.find(x=>x.id===id&&x.active)||demoPeople[0]; members=demoPeople.slice();
   posts=demoPosts.filter(p=>p.payer===me.id||p.recipient===me.id); render();
 }
 async function load(session){
-  if(!session){generation++;email='';if(modal.open)modal.close();login();return;}
+  if(!session){generation++;email='';accountEmail='';familyName=undefined;if(modal.open)modal.close();login();return;}
+  accountEmail=session.user.email||'';
   const token=++generation;
   if(me?.id!==session.user.id){me=null;members=[];posts=[];if(modal.open)modal.close();root.innerHTML=shell('<p class="panel muted" role="status">Deine Posten werden geladen …</p>');}
   if(inviteToken){me=null;members=[];posts=[];if(modal.open)modal.close();showInvitation(session);return;}
@@ -215,6 +255,9 @@ async function load(session){
       items.push(...data); if(data.length<100)break;
     }
     if(token!==generation)return;
+    const family=await client.rpc('fk_family_name');
+    if(token!==generation)return;
+    familyName=family.error?undefined:family.data;
     [me,members,posts]=[profile,people,items]; render();
   }catch(err){
     if(token!==generation)return;
@@ -245,11 +288,48 @@ async function submit(form,input,submitter){
     // SIGNED_IN lädt die Ansicht.
     return;
   }
+  if(form.dataset.form==='password-login'){
+    const {error}=await client.auth.signInWithPassword({email:String(input.get('email')).trim().toLowerCase(),password:String(input.get('password'))});
+    if(error)throw Error(error.status===429?'Bitte warte kurz, bevor du es erneut versuchst.':'Anmeldung fehlgeschlagen. Prüfe E-Mail und Passwort oder nutze den E-Mail-Code.');
+    return;
+  }
+  if(form.dataset.form==='family-create'){
+    const label=String(input.get('name')??'').trim();
+    if(!label)throw Error('Gib einen Familiennamen ein.');
+    const actor=me?.id;
+    await rpc('fk_create_family',{name_arg:label});
+    await reload(); if(me?.id===actor)openFamily(); return;
+  }
+  if(form.dataset.form==='profile-email'){
+    const address=String(input.get('email')??'').trim().toLowerCase();
+    if(address===accountEmail.toLowerCase())throw Error('Das ist bereits deine aktuelle E-Mail-Adresse.');
+    const site=new URL('./',location.href);
+    const {error}=await client.auth.updateUser({email:address},{emailRedirectTo:site.href});
+    if(error)throw Error(error.status===429?'Bitte warte etwas und versuche es erneut.':'Die E-Mail-Änderung konnte nicht angefordert werden. Prüfe die Adresse und versuche es erneut.');
+    if(form.isConnected)show('E-Mail-Änderung angefordert',`<p class="muted">Öffne die Bestätigungslinks in deinem bisherigen und deinem neuen Postfach. Bis beide bestätigt sind, bleibt deine bisherige Adresse gültig.</p>${btn('Zurück zu den Kontoeinstellungen','profile')}`);
+    return;
+  }
+  if(form.dataset.form==='profile-password'){
+    const password=String(input.get('password')??'');
+    const nonce=String(input.get('nonce')??'').trim();
+    if(password!==input.get('repeat'))throw Error('Die Passwörter stimmen nicht überein.');
+    if(password.length<12)throw Error('Verwende mindestens zwölf Zeichen.');
+    const {error}=await client.auth.updateUser({password,...(nonce?{nonce}:{})});
+    if(error?.code==='reauthentication_needed'||error?.code==='reauthentication_not_valid'){
+      form.querySelector('[data-fk-password-nonce]').hidden=false;
+      throw Error(error.code==='reauthentication_needed'?'Fordere einen Bestätigungscode an und gib ihn hier ein.':'Der Bestätigungscode ist ungültig oder abgelaufen.');
+    }
+    if(error?.code==='weak_password')throw Error('Wähle ein stärkeres Passwort.');
+    if(error?.code==='same_password')throw Error('Wähle ein anderes Passwort als bisher.');
+    if(error)throw Error('Das Passwort konnte nicht gespeichert werden. Versuch es erneut.');
+    if(form.isConnected){form.reset();openProfile();info('Passwort gespeichert.');} return;
+  }
   if(form.dataset.form==='profile'){
     const label=String(input.get('name')??'').trim();
     if(!label)throw Error('Gib einen Anzeigenamen ein.');
+    const actor=me?.id;
     if(demo)me.name=label;else await rpc('fk_rename_self',{name_arg:label});
-    modal.close(); await reload(); root.querySelector('[data-do="account"]')?.focus(); info('Anzeigename gespeichert.'); return;
+    await reload(); if(me?.id===actor){openProfile(); info('Anzeigename gespeichert.');} return;
   }
   if(form.dataset.form==='invite-create'){ await createInvitation(input); return; }
   if(form.dataset.form==='invite-accept'){
@@ -280,7 +360,7 @@ async function submit(form,input,submitter){
   }
 }
 document.addEventListener('submit',async e=>{
-  const form=e.target; if(!form.dataset.form)return; e.preventDefault(); if(fetching)return;
+  const form=e.target; if(!form.dataset.form)return; e.preventDefault(); if(fetching||replacingPage)return;
   const data=new FormData(form), buttons=[...form.querySelectorAll('button')];
   const errorBox=form.querySelector('.form-error'); errorBox.textContent='';
   fetching=true; buttons.forEach(b=>b.disabled=true);
@@ -290,13 +370,18 @@ document.addEventListener('submit',async e=>{
 document.addEventListener('click',async e=>{
   const button=e.target.closest('button[data-do]'); if(!button)return;
   const [action,id]=button.dataset.do.split(':');
-  if(fetching)return;
+  if(fetching||replacingPage)return;
   if(action==='close'){modal.close();return;}
   if(action==='filter'){filter=id;render();root.querySelector(`[data-do="filter:${id}"]`)?.focus();return;}
   if(action==='new')return openNew();
   if(action==='account')return openAccount();
   if(action==='family')return openFamily();
   if(action==='profile')return openProfile();
+  if(action==='family-create')return openCreateFamily();
+  if(action==='profile-name')return openProfileName();
+  if(action==='profile-email')return openProfileEmail();
+  if(action==='profile-password')return openProfilePassword();
+  if(action==='password-login'&&!inviteToken)return openPasswordLogin(button.form?.elements.email.value||'');
   if(action==='invite')return openInvite();
   if(action==='copy-invite'||action==='share-invite'){
     const field=modal.querySelector('#fk-share-link'), status=modal.querySelector('#fk-share-status');
@@ -319,10 +404,19 @@ document.addEventListener('click',async e=>{
   fetching=true; button.disabled=true;
   try{
     if(action==='reload')await reload();
-    if(action==='account-reload'){modal.close();await reload();root.querySelector('[data-do="account"]')?.focus();}
     if(action==='ignore-invite'){inviteToken='';email='';await reload();}
     if(action==='switch-invite-account'){const {error}=await client.auth.signOut({scope:'local'});if(error)throw error;}
     if(action==='logout'){const {error}=await client.auth.signOut({scope:'local'});if(error)throw error;}
+    if(action==='password-code'&&!demo&&me?.active){
+      const form=button.form;
+      const status=form.querySelector('[data-fk-nonce-status]');
+      const {error}=await client.auth.reauthenticate();
+      if(!form.isConnected)return;
+      if(error){status.textContent='Code konnte nicht gesendet werden. Warte kurz und versuche es erneut.';return;}
+      const field=form.elements.nonce;
+      field.disabled=false; field.required=true; field.value=''; field.focus();
+      status.textContent='Der Bestätigungscode wurde angefordert.';
+    }
     if(action==='resend')await sendCode(email);
     if(action==='cancel'){
       const p=posts.find(x=>x.id===id); if(!p||!window.confirm(`„${p.title}“ stornieren? Bei einer Serie betrifft das nur diesen Termin.`))return;
@@ -335,6 +429,40 @@ document.addEventListener('click',async e=>{
   }catch(error){info(action==='resend'&&error.status===429?'Warte kurz, bevor du noch einen Code anforderst.':message(error));}
   finally{fetching=false;button.disabled=false;}
 });
+
+// Nur die öffentliche Versionsnummer prüfen; keine Finanzdaten in einem Cache ablegen.
+const currentRelease=document.querySelector('meta[name="fk-release"]')?.content;
+let checkingRelease=false, releaseCheckAt=0, replacingPage=false;
+const versionMayReload=()=>!document.hidden&&!!me?.active&&!modal.open&&!fetching&&!inviteToken&&!replacingPage;
+async function checkRelease(){
+  if(!currentRelease||document.hidden||!me?.active||checkingRelease||Date.now()<releaseCheckAt)return;
+  checkingRelease=true;
+  releaseCheckAt=Date.now()+12000;
+  try{
+    const request={cache:'no-store',credentials:'omit',redirect:'error'};
+    const marker=new URL('./release.txt',location.href);
+    marker.searchParams.set('check',String(Date.now()));
+    const response=await fetch(marker,request);
+    if(!response.ok)return;
+    const release=(await response.text()).trim();
+    if(!/^[a-f0-9]{12}-[0-9]+-[0-9]+$/.test(release)||release===currentRelease||!versionMayReload())return;
+    const target=new URL(location.href);
+    target.searchParams.set('fk_release',release);
+    // Erst nachladen, wenn auch der HTML-Einstieg des neuen Deploys erreichbar ist.
+    const next=await fetch(target,request);
+    if(!next.ok||!(await next.text()).includes(`<meta name="fk-release" content="${release}">`)||!versionMayReload())return;
+    replacingPage=true;
+    location.replace(target.href);
+  }catch{replacingPage=false;/* Offline oder Deployment noch nicht vollständig sichtbar. */}
+  finally{checkingRelease=false;}
+}
+if(currentRelease&&!demo){
+  setInterval(checkRelease,60000);
+  document.addEventListener('visibilitychange',checkRelease);
+  window.addEventListener('pageshow',checkRelease);
+  modal.addEventListener('close',()=>{setTimeout(checkRelease,250);});
+}
+
 if(demo)demoLoad();
 else {
   try{
