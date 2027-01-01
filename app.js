@@ -286,13 +286,28 @@ async function openInvite(){
     try {
       await fkInviteDeadline(navigator.clipboard.writeText(url), 2000, 'FK-KOPIEREN');
       fkInviteCopyRetry.delete(button);
-      if(stillOpen()) fkInviteToast('Kopiert');
+      if(stillOpen()) {
+        modal.querySelector('[data-fk-invite-manual]')?.remove();
+        fkInviteToast('Kopiert');
+      }
     } catch {
       if(!stillOpen()) return;
       fkInviteCopyRetry.set(button, url);
-      fkInviteToast(retry || !navigator.clipboard?.writeText
-        ? 'Browser blockiert das Kopieren.'
-        : 'Zum Kopieren noch einmal tippen.', 3500);
+      modal.querySelector('[data-fk-invite-manual]')?.remove();
+      const label = document.createElement('label');
+      label.dataset.fkInviteManual = '';
+      label.className = 'field small';
+      label.textContent = 'Einladungslink: Gedrückt halten und Kopieren wählen.';
+      const field = document.createElement('textarea');
+      field.readOnly = true;
+      field.rows = 3;
+      field.spellcheck = false;
+      field.style.cssText = 'width:100%;box-sizing:border-box;font:inherit;resize:none;user-select:text;-webkit-user-select:text;overflow-wrap:anywhere';
+      field.value = url;
+      label.append(field);
+      const header = button.closest('.dialog-header');
+      if(header) header.after(label);
+      else modal.append(label);
     }
   } catch(error) {
     if(stillOpen()) {
