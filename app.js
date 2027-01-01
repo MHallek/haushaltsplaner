@@ -58,7 +58,7 @@ function message(error){
 function show(title,body,{variant='',leading='',headerActions='',back='close'}={}) {
   modal.dataset.view=variant;
   modal.setAttribute('aria-labelledby','dialog-title');
-  modal.innerHTML=`<div class="stack"><div class="dialog-header">${leading||`<h2 id="dialog-title" tabindex="-1">${esc(title)}</h2>`}<div class="fk-dialog-actions">${headerActions}${btn(svg('<path d="M19 12H5m7-7-7 7 7 7"/>','fk-back:'+back,'subtle fk-icon-button','aria-label="Zurück" title="Zurück"')}${btn(closeIcon,'close','subtle fk-icon-button','aria-label="Schließen"')}</div></div>${body}</div>`;
+  modal.innerHTML=`<div class="stack"><div class="dialog-header">${leading||`<h2 id="dialog-title" tabindex="-1">${esc(title)}</h2>`}<div class="fk-dialog-actions">${headerActions}${btn(svg('<path d="M19 12H5m7-7-7 7 7 7"/>'),'fk-back:'+back,'subtle fk-icon-button','aria-label="Zurück" title="Zurück"')}${btn(closeIcon,'close','subtle fk-icon-button','aria-label="Schließen"')}</div></div>${body}</div>`;
   modal.scrollTop=0;
   if(!modal.open) modal.showModal();
   else modal.querySelector('#dialog-title')?.focus();
