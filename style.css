@@ -21,3 +21,38 @@
 .fk-account-profile strong,.fk-account-profile .small,.fk-settings-row strong,.fk-settings-row .small{display:block}
 .fk-settings-row.button{width:100%;justify-content:space-between;display:flex;align-items:center;gap:12px;text-align:left;padding:12px 14px;min-height:48px}
 .fk-settings-row svg{width:18px;height:18px;flex:none}
+
+/* Familienkonto: wandernder Hintergrund-Glow */
+body {
+  isolation: isolate;
+  background: var(--bg);
+}
+
+body::before {
+  content: "";
+  position: fixed;
+  z-index: -1;
+  pointer-events: none;
+  top: 0;
+  left: 0;
+  width: clamp(22rem, 115vw, 66rem);
+  height: clamp(22rem, 82vh, 52rem);
+  background: radial-gradient(ellipse at center,
+    rgba(117, 79, 188, .34) 0%,
+    rgba(91, 62, 150, .19) 32%,
+    rgba(91, 62, 150, 0) 70%);
+  transform: translate3d(calc(24vw - 50%), calc(16vh - 50%), 0);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  body::before {
+    animation: fk-glow-drift 32s ease-in-out infinite;
+  }
+}
+
+@keyframes fk-glow-drift {
+  0%, 100% { transform: translate3d(calc(24vw - 50%), calc(16vh - 50%), 0); }
+  28%      { transform: translate3d(calc(79vw - 50%), calc(30vh - 50%), 0); }
+  57%      { transform: translate3d(calc(68vw - 50%), calc(82vh - 50%), 0); }
+  81%      { transform: translate3d(calc(18vw - 50%), calc(63vh - 50%), 0); }
+}
