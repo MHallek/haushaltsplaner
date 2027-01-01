@@ -207,34 +207,29 @@ function openProfilePassword(){
 function openPasswordLogin(address=''){
   root.innerHTML=shell(`<section class="panel login stack"><h1>Mit Passwort anmelden</h1><form class="stack" data-form="password-login"><label class="field">E-Mail-Adresse<input required name="email" type="email" autocomplete="username" maxlength="254" value="${esc(address)}"></label><label class="field">Passwort<input required name="password" type="password" autocomplete="current-password"></label><p class="form-error" role="alert"></p><button class="button primary" type="submit">Anmelden</button>${btn('Stattdessen E-Mail-Code','email')}</form></section>`);
 }
-function openInvite(){
-  if(demo||me?.role!=='admin'||!familyName)return;
-  show('Einladungslink erstellen',`<p class="muted small">Der Link gilt sieben Tage und kann einmal mit der angegebenen E-Mail-Adresse angenommen werden. Ein neuer Link für dieselbe Adresse ersetzt den alten.</p>
-    <form class="stack" data-form="invite-create">
-      <label class="field">Anzeigename<input required name="name" maxlength="50" placeholder="z. B. Mama"></label>
-      <label class="field">E-Mail-Adresse<input required name="email" type="email" maxlength="254" placeholder="name@beispiel.de" autocomplete="off" autocapitalize="none"></label>
-      <p class="form-error" role="alert"></p><button class="button primary" type="submit">Link erstellen</button>
-    </form>${btn('Zurück zur Familie','family')}`);
-}
-function inviteLink(token){
-  const url=new URL(location.pathname,location.origin);
-  url.hash='einladung='+token;
-  return url.href;
-}
-async function createInvitation(input){
-  const address=String(input.get('email')??'').trim().toLowerCase();
-  const label=String(input.get('name')??'').trim();
-  if(!address||!label)throw Error('Gib einen Anzeigenamen und eine E-Mail-Adresse ein.');
-  const {data,error}=await client.functions.invoke('familienkonto-einladen',{body:{email:address,name:label}});
-  if(error){
-    const detail=await error.context?.json?.().catch(()=>null);
-    throw Error(detail?.message||(error.context?.status===404?'Die Supabase Edge Function familienkonto-einladen ist noch nicht veröffentlicht.':'Der Einladungslink konnte nicht erstellt werden.'));
+const fkShareTokenPattern=/^v2-[0-9a-f]{64}$/;
+async function openInvite(){
+  if(demo||!me?.active||me.role!=='admin'||!familyName)return;
+  const actor=me.id;
+  fetching=true;
+  const button=modal.querySelector('[data-do="invite"]');
+  if(button)button.disabled=true;
+  try{
+    const {data,error}=await client.rpc('fk_link_issue');
+    if(error)throw error;
+    if(!fkShareTokenPattern.test(data??''))throw Error('Einladungslink fehlt.');
+    if(me?.id!==actor||!modal.open||!button?.isConnected)return;
+    const url=new URL(location.pathname,location.origin);
+    url.hash='einladung='+data;
+    show('Einladungslink teilen',`<p class="muted small">Der Link gilt 24 Stunden und ist einmal verwendbar. Teile ihn nur direkt mit der Person, die beitreten soll.</p>
+      <label class="field">Einladungslink<input id="fk-share-link" type="text" readonly value="${esc(url.href)}" spellcheck="false" autocomplete="off"></label>
+      <div class="split">${btn('Link kopieren','copy-invite','primary')}${typeof navigator.share==='function'?btn('Teilen …','share-invite'):''}</div><p id="fk-share-status" class="small muted" role="status"></p>${btn('Zurück zur Familie','family')}`);
+  }catch(error){
+    info(error?.code==='PGRST202'?'Das SQL für den Familienlink fehlt.':error?.code==='P0001'?error.message:'Der Einladungslink konnte nicht erstellt werden.');
+  }finally{
+    fetching=false;
+    if(button)button.disabled=false;
   }
-  if(!/^[0-9a-f]{64}$/.test(data?.token??''))throw Error('Der Einladungslink konnte nicht erstellt werden.');
-  const url=inviteLink(data.token);
-  show('Einladungslink teilen',`<p class="muted small">Schick den Link an <strong>${esc(address)}</strong>. Die Person meldet sich dort mit ihrem E-Mail-Code an.</p>
-    <label class="field">Einladungslink<input id="fk-share-link" type="text" readonly value="${esc(url)}" spellcheck="false" autocomplete="off"></label>
-    <div class="split">${btn('Link kopieren','copy-invite','primary')}${typeof navigator.share==='function'?btn('Teilen …','share-invite'):''}</div><p id="fk-share-status" class="small muted" role="status"></p>${btn('Zurück zur Familie','family')}`);
 }
 function readInvitation(){
   const hash=location.hash;
@@ -242,19 +237,22 @@ function readInvitation(){
   // Fragment mitsamt Geheimnis nicht in Adressleiste, Referrer oder lokalem Speicher behalten.
   history.replaceState(history.state,'',location.pathname+location.search);
   const token=hash.slice('#einladung='.length);
-  return /^[0-9a-f]{64}$/.test(token)?token:'';
+  return /^(?:v2-)?[0-9a-f]{64}$/.test(token)?token:'';
 }
 function showInvitation(session){
   const address=session.user.email??'';
+  const shared=fkShareTokenPattern.test(inviteToken);
   root.innerHTML=shell(`<section class="panel login stack"><h1>Einladung annehmen</h1>
-    <p class="muted">Du bist als <strong>${esc(address)}</strong> angemeldet. Die Einladung funktioniert nur mit der E-Mail-Adresse, für die sie erstellt wurde.</p>
-    <form class="stack" data-form="invite-accept"><p class="form-error" role="alert"></p><button class="button primary" type="submit">Familienkonto beitreten</button></form>
-    ${btn('Konto wechseln','switch-invite-account')}${btn('Ohne Einladung weiter','ignore-invite')}
+    <p class="muted">Du bist als <strong>${esc(address)}</strong> angemeldet. ${shared?'Wähle einen Anzeigenamen für deine Familie.':'Die Einladung funktioniert nur mit der E-Mail-Adresse, für die sie erstellt wurde.'}</p>
+    <form class="stack" data-form="invite-accept">
+      ${shared?'<label class="field">Dein Anzeigename<input name="name" required maxlength="50" autocomplete="nickname" placeholder="z. B. Mama"></label>':''}
+      <p class="form-error" role="alert"></p><button class="button primary" type="submit">Familienkonto beitreten</button>
+    </form>${btn('Konto wechseln','switch-invite-account')}${btn('Ohne Einladung weiter','ignore-invite')}
     </section>`);
 }
 function login(nextMessage=''){
   me=null; posts=[]; members=[];
-  root.innerHTML=shell(`<section class="panel login stack"><p class="label">Privater Familienbereich</p><h1>${inviteToken?'Einladung zum Familienkonto':'Anmelden'}</h1><p class="muted">${email?'Gib den Code aus deiner E-Mail ein. Schau auch im Spamordner nach.':inviteToken?'Melde dich mit der E-Mail-Adresse an, für die du eingeladen wurdest.':'Melde dich mit der E-Mail-Adresse an, die für dich eingerichtet wurde.'}</p>${inviteToken?btn('Zur normalen Anmeldung','ignore-invite'):''}
+  root.innerHTML=shell(`<section class="panel login stack"><p class="label">Privater Familienbereich</p><h1>${inviteToken?'Einladung zum Familienkonto':'Anmelden'}</h1><p class="muted">${email?'Gib den Code aus deiner E-Mail ein. Schau auch im Spamordner nach.':inviteToken?(fkShareTokenPattern.test(inviteToken)?'Gib deine E-Mail-Adresse ein. Wir schicken dir einen Einmalcode.':'Melde dich mit der E-Mail-Adresse an, für die du eingeladen wurdest.'):'Melde dich mit der E-Mail-Adresse an, die für dich eingerichtet wurde.'}</p>${inviteToken?btn('Zur normalen Anmeldung','ignore-invite'):''}
     ${nextMessage?`<p class="notice neutral small">${esc(nextMessage)}</p>`:''}
     ${email?`<form class="stack" data-form="verify"><label class="field">Einmalcode für ${esc(email)}<input required name="code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6,10}" minlength="6" maxlength="10"></label><p class="form-error" role="alert"></p><button class="button primary" type="submit">Anmelden</button><div class="split">${btn('Code erneut anfordern','resend')}${btn('Adresse ändern','email')}</div></form>`:`<form class="stack" data-form="email"><label class="field">E-Mail-Adresse<input required name="email" type="email" autocomplete="email" maxlength="254" placeholder="name@beispiel.de"></label><p class="form-error" role="alert"></p><button class="button primary" type="submit">Einmalcode anfordern</button>${!inviteToken?btn('Mit Passwort anmelden','password-login'):''}</form>`}</section>`);
 }
@@ -298,9 +296,28 @@ async function reload(){
   const {data,error}=await client.auth.getSession(); if(error) throw error; await load(data.session);
 }
 async function rpc(name,args){ const {error}=await client.rpc(name,args); if(error)throw error; }
+class FamilyInviteMailError extends Error{}
 async function sendCode(address){
+  const token=inviteToken;
+  if(fkShareTokenPattern.test(token)){
+    let response;
+    try{
+      response=await fetch(new URL('/functions/v1/familienkonto-link-mail',config.url),{
+        method:'POST',headers:{'Content-Type':'application/json',apikey:config.publishableKey},
+        body:JSON.stringify({token,email:address}),credentials:'omit',cache:'no-store',redirect:'error'
+      });
+    }catch{throw new FamilyInviteMailError('Der Einladungsversand ist nicht erreichbar. Versuche es erneut.');}
+    const result=await response.json().catch(()=>null);
+    if(!response.ok||result?.ok!==true){
+      const detail=[400,410,429,502,503].includes(response.status)&&typeof result?.message==='string'?result.message:'';
+      throw new FamilyInviteMailError(detail||(response.status===401||response.status===404?'Der Einladungsversand ist noch nicht eingerichtet.':'Der Code konnte nicht angefordert werden.'));
+    }
+    if(inviteToken!==token)return;
+    email=address; login('Der Code wurde angefordert.'); return;
+  }
   const {error}=await client.auth.signInWithOtp({email:address,options:{shouldCreateUser:false}});
   if(error&&!['otp_disabled','signup_disabled','user_not_found'].includes(error.code)) throw error;
+  if(inviteToken!==token)return;
   email=address; login('Wenn für diese Adresse ein Konto existiert, wurde ein Code angefordert.');
 }
 function dueOn(base,index,cadence){
@@ -308,7 +325,7 @@ function dueOn(base,index,cadence){
   const last=new Date(y,month+1,0).getDate(); return iso(new Date(y,month,Math.min(d,last)));
 }
 async function submit(form,input,submitter){
-  if(form.dataset.form==='email') { try{await sendCode(String(input.get('email')).trim().toLowerCase());}catch(e){throw Error(e.status===429?'Bitte warte kurz, bevor du erneut einen Code anforderst.':'Der Code konnte nicht angefordert werden. Bitte versuche es erneut.');} return; }
+  if(form.dataset.form==='email') { try{await sendCode(String(input.get('email')).trim().toLowerCase());}catch(e){if(e instanceof FamilyInviteMailError)throw e;throw Error(e.status===429?'Bitte warte kurz, bevor du erneut einen Code anforderst.':'Der Code konnte nicht angefordert werden. Bitte versuche es erneut.');} return; }
   if(form.dataset.form==='verify'){
     const {error}=await client.auth.verifyOtp({email,token:String(input.get('code')).trim(),type:'email'});
     if(error)throw Error('Der Code ist ungültig oder abgelaufen. Prüfe ihn oder fordere einen neuen an.');
@@ -371,11 +388,15 @@ async function submit(form,input,submitter){
     if(demo)me.name=label;else await rpc('fk_rename_self',{name_arg:label});
     await reload(); if(me?.id===actor){openProfile(); info('Anzeigename gespeichert.');} return;
   }
-  if(form.dataset.form==='invite-create'){ await createInvitation(input); return; }
+
   if(form.dataset.form==='invite-accept'){
     const token=inviteToken;
     if(!token)throw Error('Öffne deinen Einladungslink erneut.');
-    await rpc('fk_invite_accept',{token_arg:token});
+    if(fkShareTokenPattern.test(token)){
+      const label=String(input.get('name')??'').trim();
+      if(!label)throw Error('Gib einen Anzeigenamen ein.');
+      await rpc('fk_link_accept',{token_arg:token,name_arg:label});
+    }else await rpc('fk_invite_accept',{token_arg:token});
     if(inviteToken===token)inviteToken='';
     await reload(); info('Willkommen im Familienkonto.'); return;
   }
@@ -458,7 +479,9 @@ document.addEventListener('click',async e=>{
       field.disabled=false; field.required=true; field.value=''; field.focus();
       status.textContent='Der Bestätigungscode wurde angefordert.';
     }
-    if(action==='resend')await sendCode(email);
+    if(action==='resend'){
+      try{await sendCode(email);}catch(err){if(err instanceof FamilyInviteMailError){info(err.message);return;}throw err;}
+    }
     if(action==='cancel'){
       const p=posts.find(x=>x.id===id); if(!p||!window.confirm(`„${p.title}“ stornieren? Bei einer Serie betrifft das nur diesen Termin.`))return;
       if(demo)p.cancelled=true;else await rpc('fk_cancel',{post_arg:id});modal.close();await reload();info('Posten storniert.');
