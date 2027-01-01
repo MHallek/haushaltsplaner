@@ -32,7 +32,7 @@ const btn = (label,action,cls='subtle',more='') => `<button type="button" class=
 const svg = body => `<svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
 const personIcon = svg('<circle cx="12" cy="8" r="3.4"/><path d="M5 20v-1.5a7 7 0 0 1 14 0V20"/>');
 const closeIcon = svg('<path d="m6 6 12 12M18 6 6 18"/>');
-let familyName=demo?'Beispielfamilie':undefined, accountEmail='';
+let familyName=demo?'Beispielfamilie':undefined, accountEmail='', familyId=null, families=[];
 let inviteToken=readInvitation();
 function clearMailCallback(){
   const part=new URLSearchParams(location.hash.slice(1));
@@ -46,7 +46,7 @@ window.addEventListener('hashchange',()=>{
   const token=readInvitation();
   if(token&&!demo){inviteToken=token;if(client)reload().catch(error=>info(message(error)));}
 });
-const head = action => `<header class="top"><div class="brand"><img src="./icon.svg" alt=""><div><strong>Familienkonto</strong><small class="small muted">Wer zahlt was?</small></div></div>${action}</header>`;
+const head = action => `<header class="top"><div class="brand"><img src="./icon.svg" alt=""><div><strong>Familienkonto</strong><small class="small muted">${esc(familyName||'Wer zahlt was?')}</small></div></div>${action}</header>`;
 const shell = (content, action='') => `<main class="shell">${head(action)}${content}</main>`;
 const info = (message='') => { toast.textContent=message; clearTimeout(timeout); if(message) timeout=setTimeout(()=>toast.textContent='',4500); };
 function message(error){
@@ -138,22 +138,28 @@ function openAccount(){
   if(!me?.active)return;
   const role=me.role==='admin'?'Admin':'Mitglied';
   const profile=`<button id="dialog-title" type="button" class="button fk-account-profile" data-do="profile" aria-label="${esc(me.name)} · ${role} · Kontoeinstellungen"><span class="fk-account-avatar">${personIcon}</span><span><strong>${esc(me.name)}</strong><span class="small muted">${role}</span></span></button>`;
-  const familyEntry=familyName===null
-    ? (me.role==='admin'?settingsRow('Familie erstellen','','family-create'):'<p class="muted small">Dein Familienadmin kann die Familie einrichten.</p>')
-    : settingsRow(familyName||'Familienmitglieder',familyName?'Familienmitglieder':'','family');
+  const familyEntry=demo?settingsRow(familyName,'Familienmitglieder','family'):settingsRow('Familien',familyName||'','families');
   show('',`<div class="fk-account-actions">${familyEntry}</div>
     ${demo?`<label class="field">Demo-Person wechseln<select id="demo-user">${demoPeople.filter(x=>x.active).map(x=>`<option ${x.id===me.id?'selected':''} value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</select></label>`:btn('Abmelden','logout','subtle danger fk-menu-item')}`,{variant:'account',leading:profile});
   modal.querySelector('#demo-user')?.addEventListener('change',e=>{ modal.close(); demoLoad(e.target.value); });
 }
+function canCreateFamily(){return !demo&&families.some(f=>f.role==='admin');}
+function openFamilies(){
+  if(!me?.active)return;
+  if(demo)return openFamily();
+  const rows=families.map(f=>settingsRow(f.name,f.id===familyId?'Aktive Familie':'',`family-switch:${f.id}`)).join('');
+  const add=canCreateFamily()?btn('＋ Familie erstellen','family-create','primary'):'';
+  show('Familien',`<div class="fk-account-actions">${rows}</div>${add}${btn('Zurück zum Konto','account')}`);
+}
 function openFamily(){
   if(!me?.active)return;
   const admin=me.role==='admin';
-  const invite=admin&&!demo&&familyName?btn(linkIcon,'invite','subtle fk-icon-button','aria-label="Einladungslink erstellen" title="Einladungslink erstellen"'):'';
-  show(familyName||'Familienmitglieder',`<div class="fk-member-list" aria-label="Familienmitglieder">${members.map(x=>`<div class="person"><span><strong>${esc(x.name)}</strong><br><span class="small muted">${x.role==='admin'?'Admin':'Mitglied'}${x.id===me.id?' · Du':''}${x.active?'':' · Gesperrt'}</span></span>${admin&&x.role==='member'&&x.id!==me.id?btn(x.active?'Sperren':'Freigeben',`member:${esc(x.id)}`):''}</div>`).join('')}</div>${btn('Zurück zum Konto','account')}`,{headerActions:invite});
+  const invite=admin&&!demo&&familyName?btn(linkIcon,'invite','subtle fk-icon-button','aria-label="Einladungslink kopieren" title="Einladungslink kopieren"'):'';
+  show(familyName||'Familienmitglieder',`${invite?'<p class="notice neutral small" data-fk-invite-status role="status" hidden></p>':''}<div class="fk-member-list" aria-label="Familienmitglieder">${members.map(x=>`<div class="person"><span><strong>${esc(x.name)}</strong><br><span class="small muted">${x.role==='admin'?'Admin':'Mitglied'}${x.id===me.id?' · Du':''}${x.active?'':' · Gesperrt'}</span></span>${admin&&x.role==='member'&&x.id!==me.id?btn(x.active?'Sperren':'Freigeben',`member:${esc(x.id)}`):''}</div>`).join('')}</div>${btn(demo?'Zurück zum Konto':'Zurück zu Familien',demo?'account':'families')}`,{headerActions:invite});
 }
 function openCreateFamily(){
-  if(demo||me?.role!=='admin'||familyName!==null)return;
-  show('Familie erstellen',`<form class="stack" data-form="family-create"><label class="field">Familienname<input required name="name" maxlength="60" placeholder="z. B. Unsere Familie"></label><p class="form-error" role="alert"></p><button class="button primary" type="submit">Familie erstellen</button></form>${btn('Zurück zum Konto','account')}`);
+  if(!canCreateFamily())return;
+  show('Familie erstellen',`<form class="stack" data-form="family-create"><label class="field">Familienname<input required name="name" maxlength="60" placeholder="z. B. Unsere Familie"></label><p class="form-error" role="alert"></p><button class="button primary" type="submit">Familie erstellen</button></form>${btn('Zurück zu Familien','families')}`);
 }
 function openProfile(){
   if(!me?.active)return;
@@ -209,28 +215,50 @@ function openPasswordLogin(address=''){
 }
 const fkShareTokenPattern=/^v2-[0-9a-f]{64}$/;
 async function openInvite(){
-  if(demo||!me?.active||me.role!=='admin'||!familyName)return;
-  const actor=me.id;
-  fetching=true;
+  if(demo||!me?.active||me.role!=='admin'||!familyId)return;
+  const current=familyId, actor=me.id;
   const button=modal.querySelector('[data-do="invite"]');
-  if(button)button.disabled=true;
-  try{
-    const {data,error}=await client.rpc('fk_link_issue');
-    if(error)throw error;
-    if(!fkShareTokenPattern.test(data??''))throw Error('Einladungslink fehlt.');
-    if(me?.id!==actor||!modal.open||!button?.isConnected)return;
+  const status=modal.querySelector('[data-fk-invite-status]');
+  if(!button||!status)return;
+  status.hidden=true;
+  const feedback=text=>{if(status.isConnected){status.hidden=false;status.textContent=text;}else info(text);};
+  fetching=true;button.disabled=true;
+  let linkRequest;
+  const link=()=>linkRequest??=(async()=>{
+    const token=await familyData('fk_group_link',{family_arg:current});
+    if(!fkShareTokenPattern.test(token??''))throw Error('Einladungslink fehlt.');
+    if(me?.id!==actor||familyId!==current||!button.isConnected)throw Error('Die Familie wurde gewechselt.');
     const url=new URL(location.pathname,location.origin);
-    url.hash='einladung='+data;
-    show('Einladungslink teilen',`<p class="muted small">Der Link gilt 24 Stunden und ist einmal verwendbar. Teile ihn nur direkt mit der Person, die beitreten soll.</p>
-      <label class="field">Einladungslink<input id="fk-share-link" type="text" readonly value="${esc(url.href)}" spellcheck="false" autocomplete="off"></label>
-      <div class="split">${btn('Link kopieren','copy-invite','primary')}${typeof navigator.share==='function'?btn('Teilen …','share-invite'):''}</div><p id="fk-share-status" class="small muted" role="status"></p>${btn('Zurück zur Familie','family')}`);
-  }catch(error){
-    info(error?.code==='PGRST202'?'Das SQL für den Familienlink fehlt.':error?.code==='P0001'?error.message:'Der Einladungslink konnte nicht erstellt werden.');
-  }finally{
-    fetching=false;
-    if(button)button.disabled=false;
-  }
+    url.hash='einladung='+token;
+    return url.href;
+  })();
+  try{
+    let copied=false;
+    // Bei iOS muss der Schreibauftrag schon im Tap-Handler starten. Den Inhalt darf das Netzwerk nachliefern.
+    if(typeof ClipboardItem==='function'&&navigator.clipboard?.write){
+      try{
+        const content=link().then(text=>new Blob([text],{type:'text/plain'}));
+        content.catch(()=>{});
+        await navigator.clipboard.write([new ClipboardItem({'text/plain':content})]);
+        copied=true;
+      }catch{}
+    }
+    if(!copied){
+      const url=await link();
+      try{await navigator.clipboard.writeText(url);copied=true;}catch{}
+      if(!copied){
+        const field=document.createElement('textarea');
+        field.value=url;field.readOnly=true;field.style.cssText='position:fixed;inset:0 auto auto 0;opacity:0;pointer-events:none';
+        modal.append(field);
+        try{field.focus();field.select();field.setSelectionRange(0,url.length);copied=document.execCommand('copy');}catch{}
+        finally{field.remove();}
+      }
+    }
+    feedback(copied?'Link kopiert · 24 Stunden gültig.':'Kopieren nicht erlaubt. Öffne die App in Safari oder Chrome und versuche es erneut.');
+  }catch(error){feedback(error?.code==='P0001'?error.message:'Der Einladungslink konnte nicht erstellt werden.');}
+  finally{fetching=false;button.disabled=false;}
 }
+
 function readInvitation(){
   const hash=location.hash;
   if(!hash.startsWith('#einladung='))return '';
@@ -260,40 +288,69 @@ function demoLoad(id=me?.id||'you'){
   me=demoPeople.find(x=>x.id===id&&x.active)||demoPeople[0]; members=demoPeople.slice();
   posts=demoPosts.filter(p=>p.payer===me.id||p.recipient===me.id); render();
 }
-async function load(session){
-  if(!session){fkEmailRequest=null;generation++;email='';accountEmail='';familyName=undefined;if(modal.open)modal.close();login();return;}
-  accountEmail=session.user.email||'';
+async function familyData(method,args){
+  const {data,error}=await client.rpc(method,args);
+  if(error)throw error;
+  return data;
+}
+function rememberFamily(actor,id){
+  try{if(id)localStorage.setItem(`fk-family-${config.url}-${actor}`,id);else localStorage.removeItem(`fk-family-${config.url}-${actor}`);}catch{}
+}
+function rememberedFamily(actor){
+  try{return localStorage.getItem(`fk-family-${config.url}-${actor}`);}catch{return null;}
+}
+async function load(session,preferredFamily){
   const token=++generation;
-  if(me?.id!==session.user.id){me=null;members=[];posts=[];if(modal.open)modal.close();root.innerHTML=shell('<p class="panel muted" role="status">Deine Posten werden geladen …</p>');}
-  if(inviteToken){me=null;members=[];posts=[];if(modal.open)modal.close();showInvitation(session);return;}
+  if(!session){fkEmailRequest=null;email='';accountEmail='';familyName=undefined;familyId=null;families=[];if(modal.open)modal.close();login();return;}
+  const actor=session.user.id;
+  accountEmail=session.user.email||'';
+  const switching=!!preferredFamily&&preferredFamily!==familyId;
+  if(me?.id!==actor||switching){
+    me=null;members=[];posts=[];families=[];familyName=undefined;familyId=null;filter='all';
+    if(modal.open)modal.close();
+    root.innerHTML=shell('<p class="panel muted" role="status">Deine Familie wird geladen …</p>');
+  }
+  if(inviteToken){me=null;members=[];posts=[];families=[];familyName=undefined;familyId=null;if(modal.open)modal.close();showInvitation(session);return;}
   try{
-    const {data:people,error} = await client.from('fk_members').select('id,name,role,active').order('name');
-    if(error) throw error;
+    const groups=await familyData('fk_group_list');
     if(token!==generation)return;
-    const profile=people.find(x=>x.id===session.user.id&&x.active);
-    if(!profile){ me=null; posts=[]; members=[]; if(modal.open)modal.close(); root.innerHTML=shell(`<section class="panel login stack"><h1>Kein Familienzugang</h1><p class="muted">Dein Konto ist angemeldet, aber in dieser Familie nicht freigeschaltet. Wende dich an deinen Familienadmin.</p>${btn('Abmelden','logout')}</section>`);return; }
-    const items=[];
-    for(let page=0;;page++){
-      const {data,error: dataError}=await client.from('fk_posts').select('id,title,payer,recipient,created_by,amount,due,cancelled,series_id,fk_payments(id,amount,status,created_at)').order('id').range(page*100,page*100+99);
-      if(dataError) throw dataError;
-      if(token!==generation)return;
-      items.push(...data); if(data.length<100)break;
+    const desired=preferredFamily||rememberedFamily(actor);
+    const group=groups.find(x=>x.id===desired)||groups[0];
+    if(!group){
+      rememberFamily(actor,null);
+      me=null;members=[];posts=[];families=[];familyName=undefined;familyId=null;
+      if(modal.open)modal.close();
+      root.innerHTML=shell(`<section class="panel login stack"><h1>Kein Familienzugang</h1><p class="muted">Du bist angemeldet, aber keiner Familie zugeordnet. Öffne einen Einladungslink oder wende dich an einen Familienadmin.</p>${btn('Abmelden','logout')}</section>`);
+      return;
     }
+    const people=await familyData('fk_group_people',{family_arg:group.id});
     if(token!==generation)return;
-    const family=await client.rpc('fk_family_name');
-    if(token!==generation)return;
-    familyName=family.error?undefined:family.data;
+    const profile=people.find(x=>x.id===actor&&x.active);
+    if(!profile)throw Error('Kein Familienzugang');
+    const items=[];
+    let after=null;
+    for(;;){
+      const page=await familyData('fk_group_posts',{family_arg:group.id,after_arg:after});
+      if(token!==generation)return;
+      items.push(...page);
+      if(page.length<100)break;
+      after=page.at(-1).id;
+    }
+    if(familyId!==group.id&&modal.open)modal.close();
+    familyId=group.id; familyName=group.name;families=groups;
+    rememberFamily(actor,group.id);
     [me,members,posts]=[profile,people,items]; render();
   }catch(err){
     if(token!==generation)return;
-    // Bei Fehlern keine alte private Ansicht stehen lassen.
-    [me,members,posts]=[null,[],[]]; if(modal.open)modal.close();
-    root.innerHTML=shell(`<section class="panel login stack"><h1>Laden nicht möglich</h1><p class="muted">Prüfe die Verbindung und ob das SQL-Schema im richtigen Supabase-Projekt eingerichtet ist.</p>${btn('Erneut laden','reload','primary')}${btn('Abmelden','logout')}</section>`);
+    [me,members,posts]=[null,[],[]]; families=[];familyId=null;familyName=undefined;
+    if(modal.open)modal.close();
+    root.innerHTML=shell(`<section class="panel login stack"><h1>Laden nicht möglich</h1><p class="muted">${err?.code==='PGRST202'?'Die Supabase-Migration für mehrere Familien fehlt.':'Prüfe deine Verbindung oder lade die Übersicht erneut.'}</p>${btn('Erneut laden','reload','primary')}${btn('Abmelden','logout')}</section>`);
   }
 }
-async function reload(){
+
+async function reload(preferredFamily){
   if(demo){demoLoad();return;}
-  const {data,error}=await client.auth.getSession(); if(error) throw error; await load(data.session);
+  const {data,error}=await client.auth.getSession(); if(error) throw error; await load(data.session,preferredFamily);
 }
 async function rpc(name,args){ const {error}=await client.rpc(name,args); if(error)throw error; }
 class FamilyInviteMailError extends Error{}
@@ -341,8 +398,8 @@ async function submit(form,input,submitter){
     const label=String(input.get('name')??'').trim();
     if(!label)throw Error('Gib einen Familiennamen ein.');
     const actor=me?.id;
-    await rpc('fk_create_family',{name_arg:label});
-    await reload(); if(me?.id===actor)openFamily(); return;
+    const created=await familyData('fk_group_create',{name_arg:label});
+    await reload(created); if(me?.id===actor&&familyId===created)openFamily(); return;
   }
   if(form.dataset.form==='profile-email'){
     const address=String(input.get('email')??'').trim().toLowerCase(), actor=me?.id;
@@ -392,31 +449,30 @@ async function submit(form,input,submitter){
   if(form.dataset.form==='invite-accept'){
     const token=inviteToken;
     if(!token)throw Error('Öffne deinen Einladungslink erneut.');
-    if(fkShareTokenPattern.test(token)){
-      const label=String(input.get('name')??'').trim();
-      if(!label)throw Error('Gib einen Anzeigenamen ein.');
-      await rpc('fk_link_accept',{token_arg:token,name_arg:label});
-    }else await rpc('fk_invite_accept',{token_arg:token});
+    if(!fkShareTokenPattern.test(token))throw Error('Bitte lass dir einen neuen Einladungslink schicken.');
+    const label=String(input.get('name')??'').trim();
+    if(!label)throw Error('Gib einen Anzeigenamen ein.');
+    const joined=await familyData('fk_group_accept',{token_arg:token,name_arg:label});
     if(inviteToken===token)inviteToken='';
-    await reload(); info('Willkommen im Familienkonto.'); return;
+    await reload(joined); info('Willkommen im Familienkonto.'); return;
   }
   if(form.dataset.form==='new'){
     const title=String(input.get('title')).trim(); if(!title)throw Error('Gib einen Zweck für den Posten ein.');
     const person=input.get('person'), paying=input.get('side')==='pay', cadence=input.get('cadence');
     const payer=paying?me.id:person, recipient=paying?person:me.id, amount=cents(input.get('amount')), due=input.get('due'), count=cadence==='once'?1:Number(input.get('count'));
     if(demo){for(let i=0;i<count;i++) demoPosts.push({id:uid(),title,payer,recipient,amount,due:dueOn(due,i,cadence),created_by:me.id,cancelled:false,series_id:count>1?form.dataset.request:null,fk_payments:[]});}
-    else await rpc('fk_create',{req:form.dataset.request,title_arg:title,payer_arg:payer,recipient_arg:recipient,amount_arg:amount,due_arg:due,cadence_arg:cadence,count_arg:count});
+    else await rpc('fk_group_create_post',{family_arg:familyId,req:form.dataset.request,title_arg:title,payer_arg:payer,recipient_arg:recipient,amount_arg:amount,due_arg:due,cadence_arg:cadence,count_arg:count});
     filter='all'; modal.close(); await reload(); info(count===1?'Posten gespeichert.':`${count} Termine gespeichert.`); return;
   }
   const post=posts.find(p=>p.id===form.dataset.id); if(!post)throw Error('Der Posten ist nicht verfügbar.');
   if(form.dataset.form==='report'){
     const amount=cents(input.get('amount')); if(amount>available(post))throw Error('Der Betrag ist größer als der offene Rest.');
-    if(demo)post.fk_payments.push({id:form.dataset.request,status:'pending',amount}); else await rpc('fk_report',{post_arg:post.id,req:form.dataset.request,amount_arg:amount});
+    if(demo)post.fk_payments.push({id:form.dataset.request,status:'pending',amount}); else await rpc('fk_group_report',{family_arg:familyId,post_arg:post.id,req:form.dataset.request,amount_arg:amount});
     modal.close(); await reload(); info('Zahlung gemeldet.');
   }else if(form.dataset.form==='decide'){
     if(!submitter)return;
     const ok=submitter.value==='yes';
-    if(demo)pending(post).status=ok?'confirmed':'rejected'; else await rpc('fk_decide',{post_arg:post.id,payment_arg:form.dataset.payment,ok});
+    if(demo)pending(post).status=ok?'confirmed':'rejected'; else await rpc('fk_group_decide',{family_arg:familyId,post_arg:post.id,payment_arg:form.dataset.payment,ok});
     modal.close(); await reload(); info(ok?'Eingang bestätigt.':'Als nicht erhalten markiert.');
   }
 }
@@ -437,6 +493,16 @@ document.addEventListener('click',async e=>{
   if(action==='new')return openNew();
   if(action==='account')return openAccount();
   if(action==='family')return openFamily();
+  if(action==='families')return openFamilies();
+  if(action==='family-switch'){
+    if(!families.some(f=>f.id===id))return;
+    if(id===familyId)return openFamily();
+    fetching=true;button.disabled=true;
+    try{await reload(id);if(familyId===id)openFamily();}
+    catch(error){info(message(error));}
+    finally{fetching=false;button.disabled=false;}
+    return;
+  }
   if(action==='profile')return openProfile();
   if(action==='family-create')return openCreateFamily();
   if(action==='profile-name')return openProfileName();
@@ -445,22 +511,6 @@ document.addEventListener('click',async e=>{
   if(action==='profile-password')return openProfilePassword();
   if(action==='password-login'&&!inviteToken)return openPasswordLogin(button.form?.elements.email.value||'');
   if(action==='invite')return openInvite();
-  if(action==='copy-invite'||action==='share-invite'){
-    const field=modal.querySelector('#fk-share-link'), status=modal.querySelector('#fk-share-status');
-    if(!field||!status)return;
-    if(action==='share-invite'){
-      try{await navigator.share({title:'Familienkonto · Einladung',url:field.value});}
-      catch(error){if(error.name!=='AbortError')status.textContent='Teilen nicht möglich. Nutze „Link kopieren“.';}
-      return;
-    }
-    try{await navigator.clipboard.writeText(field.value);status.textContent='Link kopiert.';}
-    catch{
-      field.focus();field.select();
-      const copied=typeof document.execCommand==='function'&&document.execCommand('copy');
-      status.textContent=copied?'Link kopiert.':'Der Link ist markiert. Kopiere ihn über das Auswahlmenü.';
-    }
-    return;
-  }
   if(action==='detail'){const item=posts.find(x=>x.id===id);if(item)openDetail(item);return;}
   if(action==='email'){email='';login();return;}
   fetching=true; button.disabled=true;
@@ -484,11 +534,11 @@ document.addEventListener('click',async e=>{
     }
     if(action==='cancel'){
       const p=posts.find(x=>x.id===id); if(!p||!window.confirm(`„${p.title}“ stornieren? Bei einer Serie betrifft das nur diesen Termin.`))return;
-      if(demo)p.cancelled=true;else await rpc('fk_cancel',{post_arg:id});modal.close();await reload();info('Posten storniert.');
+      if(demo)p.cancelled=true;else await rpc('fk_group_cancel',{family_arg:familyId,post_arg:id});modal.close();await reload();info('Posten storniert.');
     }
     if(action==='member'){
       const x=members.find(x=>x.id===id); if(!x||!window.confirm(`${x.name}: Zugang ${x.active?'sperren':'freigeben'}?`))return;
-      if(demo)x.active=!x.active;else await rpc('fk_set_member',{target:id,enabled:!x.active});modal.close();await reload();info('Zugang aktualisiert.');
+      if(demo)x.active=!x.active;else await rpc('fk_group_set_member',{family_arg:familyId,target:id,enabled:!x.active});modal.close();await reload();info('Zugang aktualisiert.');
     }
   }catch(error){info(action==='resend'&&error.status===429?'Warte kurz, bevor du noch einen Code anforderst.':message(error));}
   finally{fetching=false;button.disabled=false;}
