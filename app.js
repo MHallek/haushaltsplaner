@@ -271,7 +271,6 @@ function fkOpenPersonPay(recipient, fromBack = false) {
       </fieldset>
       ${fkOffsetChoices(credits)}
     </div>
-    <p class="small fk-bulk-math" role="status" aria-atomic="true" data-fk-bulk-math></p>
     <p class="small muted" role="status" data-fk-bulk-note></p>
     <button type="button" class="button primary" data-fk-bulk-next></button>
   </div>`);
@@ -281,7 +280,6 @@ function fkOpenPersonPay(recipient, fromBack = false) {
   const creditBoxes = [...panel.querySelectorAll('[data-fk-offset]')];
   const next = panel.querySelector('[data-fk-bulk-next]');
   const note = panel.querySelector('[data-fk-bulk-note]');
-  const math = panel.querySelector('[data-fk-bulk-math]');
   const lookup = new Map([...rows,...credits].map(p => [p.id,p]));
   const picked = controls => controls.filter(b => b.checked).map(b => lookup.get(b.value));
   let attempted = false, busy = false;
@@ -298,12 +296,6 @@ function fkOpenPersonPay(recipient, fromBack = false) {
     note.textContent = !chosen.length ? '' : amount < 0 ?
       'Die Gegenposten sind höher. Wähle weniger davon oder lass die andere Person den Ausgleich starten.' :
       !valid ? 'Maximal 100 Posten innerhalb des Betragslimits.' : '';
-    math.replaceChildren();
-    if (valid && credit) {
-      const total = document.createElement('strong');
-      total.textContent = money(amount) + ' zu überweisen';
-      math.append(money(gross) + ' offen − ' + money(credit) + ' Gegenposten = ', total);
-    }
   }
   panel.addEventListener('change',sync);
   next.addEventListener('click',async () => {
@@ -599,9 +591,57 @@ function fkPrimaryBankAction(p){
     : '';
 }
 
+// Familienkonto: Serienstorno und ruhige Zahlungsauswahl
+function fkOpenSeriesCancel(id) {
+  const p = posts.find(x => x.id === id);
+  if (!me?.active || !p?.series_id || p.created_by !== me.id) return;
+  show('Serie stornieren', `<p class="small muted">${esc(p.title)}</p>
+    <form class="stack" data-form="fk-tools-series-cancel" data-id="${esc(p.id)}">
+      <label class="field">Welche Termine?<select name="scope">
+        <option value="future">Nur künftige Termine (ab morgen)</option>
+        <option value="all">Alle offenen Termine (auch heute und überfällig)</option>
+      </select></label>
+      <p class="small muted">Termine mit bestätigten Zahlungen oder laufenden Zahlungsvorgängen bleiben bestehen.</p>
+      <p class="form-error" role="alert"></p>
+      <button type="submit" class="button danger">Termine prüfen</button>
+    </form>`, {back:'fk-post'});
+}
+
+async function fkSubmitSeriesCancel(form,input) {
+  const group = familyId, actor = me?.id;
+  const p = posts.find(x => x.id === form.dataset.id);
+  const scope = input.get('scope');
+  if (!p?.series_id || !me?.active || p.created_by !== actor || !['future','all'].includes(scope)) return;
+  const current = () => form.isConnected && modal.open && me?.id === actor && familyId === group;
+  const args = {family_arg:group,post_arg:p.id,scope_arg:scope};
+  const eligibleRows = () => posts.filter(q => q.series_id === p.series_id && q.created_by === actor &&
+    q.payer === p.payer && q.recipient === p.recipient && !q.cancelled &&
+    (scope === 'all' || q.due > fkBerlinDay()) &&
+    !q.fk_payments.some(x => x.status === 'pending' || x.status === 'confirmed'));
+  const localRows = demo ? eligibleRows() : [];
+  const ids = demo ? localRows.map(q => q.id) : await familyData('fk_cancel_series',args);
+  if (!current()) return;
+  if (!Array.isArray(ids)) throw Error('Termine konnten nicht geprüft werden.');
+  if (!ids.length) {
+    form.querySelector('.form-error').textContent = 'In dieser Auswahl gibt es keine stornierbaren Termine.';
+    return;
+  }
+  const scopeLabel = scope==='all' ? 'auch heute fällige und überfällige Termine' : 'nur Termine ab morgen';
+  const label = ids.length === 1 ? '1 Termin' : ids.length + ' Termine';
+  if (!window.confirm(label + ' für „' + p.title + '“ stornieren (' + scopeLabel + ')?\n\n' +
+    'Storniere keine Termine, für die bereits Geld gesendet, aber noch nicht gemeldet wurde.')) return;
+  if (demo) localRows.forEach(q => { q.cancelled = true; });
+  else await familyData('fk_cancel_series',{...args,expected_arg:ids});
+  if (!current()) return;
+  modal.close();
+  info(label + ' storniert.');
+  await reload();
+}
+
 function fkPostTools(p){
   const open=!finished(p)&&!pending(p);
   const items=[
+    p.series_id && p.created_by===me?.id ? btn('Serie stornieren',`fk-series-cancel:${esc(p.id)}`,'subtle danger','aria-haspopup="dialog"') : '',
     open&&!mine(p)&&p.due<day()?btn('Erinnerung kopieren',`fk-copy-reminder:${p.id}`):'',
     fkFuture(p).length?btn('Serienbetrag ändern',`fk-series:${p.id}`):''].join('');
   return items?`<div class="fk-tool-actions">${items}</div>`:'';
@@ -646,6 +686,7 @@ async function fkSubmitTool(form,input){
     await familyData('fk_weekly_opt',{on_arg:input.get('enabled')==='yes'});
     modal.close(); info('Erinnerungen gespeichert.'); return;
   }
+  if(mode==='fk-tools-series-cancel')return fkSubmitSeriesCancel(form,input);
   if(mode==='fk-tools-series'){
     const p=posts.find(x=>x.id===id), from=input.get('from'), amount=cents(input.get('amount'));
     const rows=p?fkFuture(p,from).filter(q=>q.amount!==amount):[];
@@ -1367,6 +1408,7 @@ document.addEventListener('click',async e=>{
   if(action==='fk-reminders')return fkOpenReminders();
   if(action==='fk-bank-profile')return fkOpenBankProfile();
   if(action==='fk-bulk-open')return fkOpenBulk(id);
+  if(action==='fk-series-cancel')return fkOpenSeriesCancel(id);
   if(action==='fk-person-pay')return fkOpenPersonPay(id);
   if(action==='fk-open-report')return fkOpenPaymentReport(id);
   if(action==='fk-bank-pay-list')return fkOpenBankPayment(id,true);
