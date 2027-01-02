@@ -302,6 +302,17 @@ function fkOpenPersonPay(recipient, fromBack = false) {
     for (const box of creditBoxes) {
       box.disabled = attempted || (!box.checked && available(lookup.get(box.value)) > amount);
     }
+    // Familienkonto: einzelnen unpassenden Gegenposten ausblenden
+    if (creditBoxes.length === 1) {
+      const box = creditBoxes[0];
+      const hide = !box.checked && available(lookup.get(box.value)) > amount;
+      const fieldset = box.closest('fieldset');
+      if (fieldset) {
+        fieldset.hidden = hide;
+        fieldset.style.display = hide ? 'none' : '';
+        fieldset.closest('.fk-bulk-columns')?.classList.toggle('has-credits', !hide);
+      }
+    }
     next.textContent = busy ? 'Wird vorbereitet …' : !chosen.length ? 'Posten auswählen' :
       amount === 0 ? 'Ohne Überweisung verrechnen' :
       `GiroCode für ${money(amount)}`;
