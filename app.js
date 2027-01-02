@@ -285,17 +285,27 @@ function fkOpenPersonPay(recipient, fromBack = false) {
   let attempted = false, busy = false;
 
   function sync() {
-    const chosen = picked(boxes), offset = picked(creditBoxes);
-    const gross = fkTotal(chosen), credit = fkTotal(offset), amount = gross-credit;
+    const chosen = picked(boxes);
+    const gross = fkTotal(chosen);
+    // Familienkonto: Gegenposten nur bis zum Zahlbetrag
+    let credit = 0;
+    for (const box of creditBoxes) {
+      if (!box.checked) continue;
+      const cents = available(lookup.get(box.value));
+      if (!attempted && credit + cents > gross) box.checked = false;
+      else credit += cents;
+    }
+    const offset = picked(creditBoxes), amount = gross - credit;
     const valid = chosen.length > 0 && chosen.length+offset.length <= 100 && amount >= 0 && amount <= 99999999;
     next.disabled = busy || !valid;
-    for (const b of [...boxes,...creditBoxes]) b.disabled = attempted;
+    for (const box of boxes) box.disabled = attempted;
+    for (const box of creditBoxes) {
+      box.disabled = attempted || (!box.checked && available(lookup.get(box.value)) > amount);
+    }
     next.textContent = busy ? 'Wird vorbereitet …' : !chosen.length ? 'Posten auswählen' :
-      amount < 0 ? 'Auswahl anpassen' : amount === 0 ? 'Ohne Überweisung verrechnen' :
+      amount === 0 ? 'Ohne Überweisung verrechnen' :
       `GiroCode für ${money(amount)}`;
-    note.textContent = !chosen.length ? '' : amount < 0 ?
-      'Die Gegenposten sind höher. Wähle weniger davon oder lass die andere Person den Ausgleich starten.' :
-      !valid ? 'Maximal 100 Posten innerhalb des Betragslimits.' : '';
+    note.textContent = !chosen.length ? '' : !valid ? 'Maximal 100 Posten innerhalb des Betragslimits.' : '';
   }
   panel.addEventListener('change',sync);
   next.addEventListener('click',async () => {
