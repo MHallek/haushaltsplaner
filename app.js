@@ -247,9 +247,15 @@ function fkOpenSeries(p){
     <p class="form-error" role="alert"></p><button class="button primary">Serienbetrag speichern</button></form>`,{back:'fk-post'});
 }
 
+function fkPrimaryBankAction(p){
+  return !demo && mine(p) && !finished(p) && !pending(p)
+    ? btn('Überweisung vorbereiten',`fk-bank-pay:${esc(p.id)}`,'primary')
+    : '';
+}
+
 function fkPostTools(p){
   const open=!finished(p)&&!pending(p);
-  const items=[open&&mine(p)&&!demo?btn('Überweisung vorbereiten',`fk-bank-pay:${esc(p.id)}`):'',
+  const items=[
     open&&!mine(p)&&p.due<day()?btn('Erinnerung kopieren',`fk-copy-reminder:${p.id}`):'',
     fkFuture(p).length?btn('Serienbetrag ändern',`fk-series:${p.id}`):''].join('');
   return items?`<div class="fk-tool-actions">${items}</div>`:'';
@@ -361,7 +367,7 @@ function openDetail(p){
   if(p.created_by===me.id&&!p.cancelled&&!p.fk_payments.some(x=>x.status!=='rejected')) action+=btn('Posten stornieren',`cancel:${esc(p.id)}`,'subtle danger');
   const log=p.fk_payments.filter(x=>x.status!=='pending').map(x=>`<div class="person small"><span>${x.status==='confirmed'?'Eingang bestätigt':'Nicht erhalten'}</span><strong>${money(x.amount)}</strong></div>`).join('');
   show(p.title,`<p class="muted">${esc(direction(p))} · Fällig am ${fullDay(p.due)}${p.series_id?' · Serientermin':''}</p>
-    <div class="panel"><p class="small muted">${p.cancelled?'Storniert':'Offener Rest'}</p><strong class="sum">${money(p.cancelled?p.amount:available(p))}</strong><p class="small muted">${money(p.amount)} ursprünglich</p></div>${action}${fkPostTools(p)}${log?`<hr class="rule"><div><h2>Zahlungsverlauf</h2>${log}</div>`:''}`,{afterBack:fkDocHeaderIcon()});
+    <div class="panel"><p class="small muted">${p.cancelled?'Storniert':'Offener Rest'}</p><strong class="sum">${money(p.cancelled?p.amount:available(p))}</strong><p class="small muted">${money(p.amount)} ursprünglich</p></div>${fkPrimaryBankAction(p)}${action}${fkPostTools(p)}${log?`<hr class="rule"><div><h2>Zahlungsverlauf</h2>${log}</div>`:''}`,{afterBack:fkDocHeaderIcon()});
   fkBindSavedFiles(p);
 }
 const linkIcon = svg('<path d="M10 13a4 4 0 0 0 6 .4l4-4a4 4 0 0 0-5.7-5.7l-2 2m1.7 5.3a4 4 0 0 0-6-.4l-4 4a4 4 0 0 0 5.7 5.7l2-2"/>');
