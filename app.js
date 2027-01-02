@@ -121,7 +121,6 @@ function render(){
   const open = sorted.filter(p=>!pending(p));
   const today = day(), late = open.filter(p=>p.due<today);
   const pay = open.filter(mine), get = open.filter(p=>!mine(p));
-  const month = fkTotal(pay.filter(p=>p.due>=today && p.due.slice(0,7)===today.slice(0,7)));
   const tile = (items,out) => `<div class="tile ${out?'pay':'get'}"><strong class="direction">${out?'↗ Du zahlst':'↙ Du bekommst'}</strong><strong class="sum">${money(fkTotal(items))}</strong><span class="small muted">${items.length} ${items.length===1?'offener Posten':'offene Posten'}</span></div>`;
   const filters = [['all','Alle offen'],['late','Überfällig'],['soon','Nächste 30 Tage'],['pay','Ich zahle'],['get','Ich bekomme'],['done','Verlauf']];
   const view = filter==='done' ? own.filter(finished).sort((a,b)=>b.due.localeCompare(a.due)) :
@@ -130,17 +129,21 @@ function render(){
   root.innerHTML = shell(`<h1 class="sr-only">Zahlungsübersicht</h1>
     ${people.length?`<label class="field fk-people-filter"><span class="sr-only">Nach Person filtern</span><select data-fk-person><option value="">Alle Personen</option>${people.map(x=>`<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</select></label>`:''}
     <section class="tiles" aria-label="Offene Beträge">${tile(pay,true)}${tile(get,false)}</section>
-    <p class="small muted">Diesen Monat ab heute fällig: <strong>${money(month)}</strong> zu zahlen</p>
     ${late.length?`<p class="small fk-late-count">${late.length} überfällig · ${money(fkTotal(late))} offen</p>`:''}
     <section class="section" aria-labelledby="list-title">
-      <div class="section-head"><h2 id="list-title">${filter==='done'?'Erledigt und storniert':'Fälligkeiten'}</h2><div class="fk-tool-actions">${people.some(x=>x.active)?btn('Aufteilen','fk-split'):''}${btn('+ Posten','new','primary')}</div></div>
-      <div class="filters" role="group" aria-label="Posten filtern">${filters.map(([key,text])=>btn(text,`filter:${key}`,'',`aria-pressed="${filter===key}"`)).join('')}</div>
+      <div class="section-head"><h2 id="list-title">${filter==='done'?'Erledigt und storniert':'Fälligkeiten'}</h2><div class="fk-tool-actions">${btn('+ Posten','fk-new-menu','primary','aria-haspopup="dialog"')}</div></div>
+      <label class="field fk-people-filter"><span class="sr-only">Posten filtern</span><select data-fk-filter>${filters.map(([key,text])=>`<option value="${key}" ${filter===key?'selected':''}>${text}</option>`).join('')}</select></label>
       <div class="list">${view.length?view.map(card).join(''):'<p class="panel empty muted">Keine passenden Posten.</p>'}</div>
     </section>
     ${waiting.length && filter!=='done'?`<section class="section" aria-label="Wartet auf Bestätigung"><div class="section-head"><h2>Wartet auf Bestätigung</h2></div><div class="list">${waiting.map(card).join('')}</div></section>`:''}
     ${fkPerson?'':fkDraftSection()}
     ${demo?'<footer class="small muted fk-dash-footer">Beispieldaten · Änderungen gehen beim Neuladen verloren.</footer>':''}`,
     btn(personIcon,'account','subtle fk-icon-button','aria-label="Konto und Einstellungen" aria-haspopup="dialog"'));
+  root.querySelector('[data-fk-filter]')?.addEventListener('change', e => {
+    filter=e.currentTarget.value;
+    render();
+    root.querySelector('[data-fk-filter]')?.focus({preventScroll:true});
+  });
   const select = root.querySelector('[data-fk-person]');
   if(select){
     select.value=fkPerson;
@@ -207,7 +210,7 @@ function fkOpenSplit(){
     <label class="field" data-fk-own-row hidden>Dein Anteil<input data-fk-own inputmode="decimal" maxlength="10" value="0,00" disabled></label>
     <fieldset class="fk-share-list"><legend>Wer macht mit?</legend>${people.map(p=>`<div data-fk-share="${esc(p.id)}"><label class="fk-share-choice"><input type="checkbox">${esc(p.name)}</label><label class="field" data-fk-custom-row hidden>Anteil in Euro<input data-fk-amount inputmode="decimal" maxlength="10" disabled></label></div>`).join('')}</fieldset>
     <p class="muted small" data-fk-preview aria-live="polite"></p><p class="form-error" role="alert"></p><button class="button primary">Ausgabe aufteilen</button>
-  </form>`);
+  </form>`,{back:'fk-new-menu'});
   const f=modal.querySelector('form');
   const sync=()=>{
     const custom=f.elements.mode.value==='custom';
@@ -245,17 +248,15 @@ function fkOpenSeries(p){
 
 function fkPostTools(p){
   const open=!finished(p)&&!pending(p);
-  const items=[open&&mine(p)?btn('Betrag kopieren',`fk-copy-amount:${p.id}`)+btn('Zweck kopieren',`fk-copy-title:${p.id}`):'',
-    open&&!mine(p)&&p.due<day()?btn('Erinnerung kopieren',`fk-copy-reminder:${p.id}`):'',
+  const items=[open&&!mine(p)&&p.due<day()?btn('Erinnerung kopieren',`fk-copy-reminder:${p.id}`):'',
     fkFuture(p).length?btn('Serienbetrag ändern',`fk-series:${p.id}`):''].join('');
   return items?`<div class="fk-tool-actions">${items}</div>`:'';
 }
 
-async function fkCopyTool(action,id,button){
+async function fkCopyTool(id,button){
   const p=posts.find(x=>x.id===id);
   if(!p||finished(p)||pending(p)||button.disabled) return;
-  const text = action==='fk-copy-amount' ? amtInput(available(p)) : action==='fk-copy-title' ? p.title :
-    `Hi! Für „${p.title}“ sind noch ${money(available(p))} offen (fällig seit ${fullDay(p.due)}). Schau bei Gelegenheit ins Familienkonto: ${location.origin}${location.pathname}`;
+  const text = `Hi! Für „${p.title}“ sind noch ${money(available(p))} offen (fällig seit ${fullDay(p.due)}). Schau bei Gelegenheit ins Familienkonto: ${location.origin}${location.pathname}`;
   button.disabled=true;
   try{
     await fkInviteDeadline(navigator.clipboard.writeText(text),2000,'FK-KOPIEREN');
@@ -278,7 +279,7 @@ async function fkOpenReminders(){
   try{
     const enabled=await familyData('fk_weekly_opt');
     if(!panel.isConnected||!modal.open||me?.id!==actor) return;
-    show('Erinnerungen',`<form class="stack" data-form="fk-tools-weekly"><p class="small muted">Freitags eine Mail, wenn eigene Posten überfällig sind oder in den nächsten sieben Tagen anstehen. Keine Namen, Beträge oder Zahlungszwecke in der Mail.</p>
+    show('Erinnerungen',`<form class="stack" data-form="fk-tools-weekly">
       <label class="field">Wochenmail<select name="enabled"><option value="no" ${enabled?'':'selected'}>Aus</option><option value="yes" ${enabled?'selected':''}>An</option></select></label>
       <p class="form-error" role="alert"></p><button class="button primary">Speichern</button></form>`,{back:'profile'});
   }catch{if(panel.isConnected) panel.textContent='Erinnerungen konnten nicht geladen werden.';}
@@ -325,7 +326,7 @@ function card(p){
   const state=p.cancelled?'Storniert':finished(p)?'Erledigt':pending(p)?'Bestätigung offen':overdue?'Überfällig':p.due===day()?'Heute fällig':'Offen';
   return `<button type="button" class="entry" data-do="detail:${esc(p.id)}"><span class="dot ${mine(p)?'':'in'}" aria-hidden="true">${mine(p)?'↗':'↙'}</span><span class="meta"><strong>${esc(p.title)}</strong><span class="small muted">${esc(direction(p))} · ${shortDay(p.due)}</span></span><span class="amount"><strong>${money(finished(p)?p.amount:available(p))}</strong><span class="status small ${overdue?'late':finished(p)&&!p.cancelled?'done':''}">${state}${overdue&&pending(p)?'<span class="sr-only">, überfällig</span>':''}</span></span></button>`;
 }
-function openNew(){
+function openNew(back='close'){
   const choices=members.filter(x=>x.active&&x.id!==me.id);
   show('Neuer Posten',`<form class="stack" data-form="new">
     <label class="field">Richtung<select name="side"><option value="pay">Ich zahle</option><option value="get">Ich bekomme</option></select></label>
@@ -334,7 +335,7 @@ function openNew(){
     <div class="split"><label class="field">Betrag in Euro<input required name="amount" inputmode="decimal" maxlength="10" placeholder="0,00"></label><label class="field">Fällig am<input required name="due" type="date" value="${day()}" min="1900-01-01" max="2099-12-31"></label></div>
     <label class="field">Wiederholung<select name="cadence"><option value="once">Einmalig</option><option value="month">Monatlich</option><option value="year">Jährlich</option></select></label>
     <div id="series-fields" hidden><label class="field">Anzahl inklusive erstem Termin<input name="count" inputmode="numeric" type="number" disabled></label><p class="small muted">Alle Termine werden gleich angelegt. Fehlt der Kalendertag, gilt der letzte Tag des Monats.</p></div>
-    <p class="form-error" role="alert"></p><button class="button primary" type="submit" data-fk-post-save>Als Entwurf speichern</button></form>`);
+    <p class="form-error" role="alert"></p><button class="button primary" type="submit" data-fk-post-save>Als Entwurf speichern</button></form>`,{back});
   const form=modal.querySelector('form'); form.dataset.request=uid();
   form.elements.person.addEventListener('change', () => {
     form.querySelector('[data-fk-post-save]').textContent =
@@ -357,7 +358,8 @@ function openDetail(p){
   if(p.created_by===me.id&&!p.cancelled&&!p.fk_payments.some(x=>x.status!=='rejected')) action+=btn('Posten stornieren',`cancel:${esc(p.id)}`,'subtle danger');
   const log=p.fk_payments.filter(x=>x.status!=='pending').map(x=>`<div class="person small"><span>${x.status==='confirmed'?'Eingang bestätigt':'Nicht erhalten'}</span><strong>${money(x.amount)}</strong></div>`).join('');
   show(p.title,`<p class="muted">${esc(direction(p))} · Fällig am ${fullDay(p.due)}${p.series_id?' · Serientermin':''}</p>
-    <div class="panel"><p class="small muted">${p.cancelled?'Storniert':'Offener Rest'}</p><strong class="sum">${money(p.cancelled?p.amount:available(p))}</strong><p class="small muted">${money(p.amount)} ursprünglich</p></div>${action}${fkPostTools(p)}${log?`<hr class="rule"><div><h2>Zahlungsverlauf</h2>${log}</div>`:''}`);
+    <div class="panel"><p class="small muted">${p.cancelled?'Storniert':'Offener Rest'}</p><strong class="sum">${money(p.cancelled?p.amount:available(p))}</strong><p class="small muted">${money(p.amount)} ursprünglich</p></div>${action}${fkPostTools(p)}${fkDocsMarkup()}${log?`<hr class="rule"><div><h2>Zahlungsverlauf</h2>${log}</div>`:''}`);
+  if(!demo) void fkLoadDocs(p, modal.querySelector('[data-fk-docs]'));
 }
 const linkIcon = svg('<path d="M10 13a4 4 0 0 0 6 .4l4-4a4 4 0 0 0-5.7-5.7l-2 2m1.7 5.3a4 4 0 0 0-6-.4l-4 4a4 4 0 0 0 5.7 5.7l2-2"/>');
 const chevron = svg('<path d="m9 6 6 6-6 6"/>');
@@ -793,6 +795,7 @@ document.addEventListener('click',async e=>{
     if(action==='fk-back' && me?.active){
       if(id==='account') return openAccount();
       if(id==='families') return openFamilies();
+      if(id==='fk-new-menu') return fkNewMenu();
       if(id==='fk-draft')return fkOpenDraft(modal.querySelector('form')?.dataset.id);
       if(id==='fk-post'){
         const p=posts.find(x=>x.id===modal.querySelector('form')?.dataset.id);
@@ -810,7 +813,8 @@ document.addEventListener('click',async e=>{
     return;
   }
   if(action==='filter'){filter=id;render();root.querySelector(`[data-do="filter:${id}"]`)?.focus();return;}
-  if(action==='new')return openNew();
+  if(action==='fk-new-menu')return fkNewMenu();
+  if(action==='new')return openNew(modal.open?'fk-new-menu':'close');
   if(action==='draft')return fkOpenDraft(id);
   if(action==='fk-split')return fkOpenSplit();
   if(action==='fk-reminders')return fkOpenReminders();
@@ -822,8 +826,7 @@ document.addEventListener('click',async e=>{
     if(fkMayLeaveDialog())return fkOpenSeries(posts.find(p=>p.id===id));
     return;
   }
-  if(['fk-copy-amount','fk-copy-title','fk-copy-reminder'].includes(action))
-    return fkCopyTool(action,id,button);
+  if(action==='fk-copy-reminder')return fkCopyTool(id,button);
   if(action==='fk-admin'){if(!modal.querySelector('[data-fk-admin]')||fkMayLeaveDialog())return fkOpenAdmin();return;}
   if(action==='fk-mail')return fkOpenMail();
   if(action==='account')return openAccount();
@@ -1302,4 +1305,221 @@ async function fkSubmitDraft(form, input, submitter) {
   modal.close();
   await reload();
   info(discard?'Entwurf gelöscht.':d.instances>1?'Termine zugeteilt.':'Posten zugeteilt.');
+}
+
+// Familienkonto: Posten-Dokumente mit Bildkompression
+function fkNewMenu(){
+  if(!me?.active) return;
+  if(!members.some(p=>p.active && p.id!==me.id)) return openNew();
+  show('Posten anlegen', `<div class="fk-account-actions">
+    ${settingsRow('Einzelposten','Jetzt oder später zuteilen','new')}
+    ${settingsRow('Ausgabe aufteilen','Anteile für mehrere Personen','fk-split')}
+  </div>`);
+}
+
+const fkDocLimit = 5 * 1024 * 1024;
+const fkDocSmall = 640 * 1024;
+
+function fkDocDimensions(view, type){
+  if(type==='image/png'){
+    if(view.byteLength<33 || view.getUint32(8)!==13 || view.getUint32(12)!==0x49484452) return null;
+    for(let i=8; i+8<=view.byteLength;){
+      const chunk=view.getUint32(i+4);
+      if(chunk===0x6163544c) return null; // Animierte PNGs nicht in Standbilder umwandeln.
+      if(chunk===0x49444154) return [view.getUint32(16),view.getUint32(20)];
+      i+=12+view.getUint32(i);
+    }
+    return null;
+  }
+
+  let size=null;
+  for(let i=2; i+3<view.byteLength;){
+    if(view.getUint8(i++)!==0xff) return null;
+    while(i<view.byteLength && view.getUint8(i)===0xff) i++;
+    if(i+2>=view.byteLength) return null;
+    const m=view.getUint8(i++), n=view.getUint16(i);
+    if(m===0xda) return size;
+    if(n<2 || i+n>view.byteLength) return null;
+    if(m===0xe2 && n>=6 && view.getUint32(i+2)===0x4d504600) return null;
+    if(m>=0xc0 && m<=0xcf && ![0xc4,0xc8,0xcc].includes(m) && n>=8)
+      size=[view.getUint16(i+5),view.getUint16(i+3)];
+    i+=n;
+  }
+  return null;
+}
+
+async function fkPrepareDocument(file){
+  const view=new DataView(await file.slice(0,file.size<=fkDocSmall?12:524288).arrayBuffer());
+  const png=view.byteLength>=8 && view.getUint32(0)===0x89504e47 && view.getUint32(4)===0x0d0a1a0a;
+  const jpg=view.byteLength>=3 && view.getUint16(0)===0xffd8 && view.getUint8(2)===0xff;
+  const pdf=view.byteLength>=5 && view.getUint32(0)===0x25504446 && view.getUint8(4)===0x2d;
+  if(!png&&!jpg&&!pdf) throw Error('Wähle eine PDF-, JPG- oder PNG-Datei.');
+  const type=pdf?'application/pdf':png?'image/png':'image/jpeg';
+  const original=()=>file.slice(0,file.size,type);
+  if(file.size<=fkDocSmall || (pdf && file.size<=fkDocLimit)) return original();
+  if(pdf) throw Error('PDF zu groß (max. 5 MiB). Verwende eine kleinere PDF.');
+
+  const size=fkDocDimensions(view,type);
+  if(size?.every(n=>n>0 && n<=12000) && size[0]*size[1]<=25000000 &&
+      file.size<=20*1024*1024 && typeof createImageBitmap==='function'){
+    let image, canvas;
+    try {
+      image=await createImageBitmap(original(),{imageOrientation:'from-image'});
+      const scale=Math.min(1,2800/Math.max(image.width,image.height));
+      if(scale===1 || Math.min(image.width,image.height)*scale>=800){
+        canvas=document.createElement('canvas');
+        canvas.width=Math.max(1,Math.round(image.width*scale));
+        canvas.height=Math.max(1,Math.round(image.height*scale));
+        const ctx=canvas.getContext('2d');
+        ctx.imageSmoothingQuality='high';
+        ctx.drawImage(image,0,0,canvas.width,canvas.height);
+
+        const encode=quality=>new Promise(resolve=>canvas.toBlob(resolve,type,quality));
+        const fit=b=>b?.type===type && b.size>0 && b.size<=fkDocLimit &&
+          (file.size>fkDocLimit ? b.size<file.size : b.size<=file.size*.88);
+        const sharp=await encode(.90);
+        if(fit(sharp)) return sharp;
+        if(jpg && file.size>fkDocLimit){
+          const smaller=await encode(.86);
+          if(fit(smaller)) return smaller;
+        }
+      }
+    } catch { /* Original nur verwenden, wenn es ins Limit passt. */ }
+    finally {
+      image?.close();
+      if(canvas){canvas.width=0;canvas.height=0;}
+    }
+  }
+  if(file.size<=fkDocLimit) return original();
+  throw Error('Das Bild passt nicht unter 5 MiB. Wähle eine kleinere Aufnahme oder einen kleineren PDF-Scan.');
+}
+
+function fkDocsMarkup(){
+  return demo?'':`<section class="stack" data-fk-docs aria-label="Dokumente">
+    <h2>Dokumente</h2>
+    <div class="stack" data-fk-doc-list></div>
+    <p class="small muted" data-fk-doc-status role="status">Wird geladen …</p>
+  </section>`;
+}
+
+async function fkLoadDocs(post, panel, note=''){
+  if(!panel || !familyId || !me?.active) return;
+  const actor=me.id, group=familyId, prefix=`${group}/${post.id}`;
+  const storage=client.storage.from('fk-post-docs');
+  const here=()=>panel.isConnected && modal.open && me?.id===actor && familyId===group;
+  const status=panel.querySelector('[data-fk-doc-status]');
+  const list=panel.querySelector('[data-fk-doc-list]');
+  const endings={'application/pdf':'pdf','image/jpeg':'jpg','image/png':'png'};
+  const tell=text=>{status.textContent=text;status.hidden=!text;};
+
+  const makeButton=(label,action,kind='subtle')=>{
+    const b=document.createElement('button');
+    b.type='button';
+    b.className=`button ${kind}`;
+    b.textContent=label;
+    b.addEventListener('click',action);
+    return b;
+  };
+
+  let rows;
+  try {
+    const {data,error}=await fkInviteDeadline(storage.list(prefix,{limit:10}),10000,'FK-DOC-LIST');
+    if(error) throw error;
+    rows=(data??[]).filter(x=>x.id && [post.payer,post.recipient].includes(x.name));
+  } catch {
+    if(here()){
+      tell('Dokumente konnten nicht geladen werden.');
+      list.replaceChildren(makeButton('Erneut laden',()=>fkLoadDocs(post,panel)));
+    }
+    return;
+  }
+  if(!here()) return;
+  list.replaceChildren();
+  tell(note);
+
+  for(const row of rows){
+    const own=row.name===actor, key=`${prefix}/${row.name}`;
+    const wrap=document.createElement('div');
+    wrap.className='row';
+    const label=own?'Dein Dokument':`Dokument von ${name(row.name)}`;
+
+    wrap.append(makeButton(`${label} herunterladen`,async e=>{
+      const button=e.currentTarget;
+      button.disabled=true;
+      try {
+        const {data,error}=await fkInviteDeadline(storage.download(key),20000,'FK-DOC-DOWNLOAD');
+        if(error || !data) throw error || Error('Kein Dokument');
+        if(!here()) return;
+        const ext=endings[data.type.split(';')[0]] || endings[row.metadata?.mimetype] || 'bin';
+        const url=URL.createObjectURL(new Blob([data],{type:'application/octet-stream'}));
+        const a=document.createElement('a');
+        a.href=url;
+        a.download=`familienkonto-dokument.${ext}`;
+        panel.append(a);
+        try { a.click(); } finally {
+          a.remove();
+          setTimeout(()=>URL.revokeObjectURL(url),30000);
+        }
+      } catch {
+        if(here()) tell('Download fehlgeschlagen. Bitte erneut versuchen.');
+      } finally { button.disabled=false; }
+    }));
+
+    if(own) wrap.append(makeButton('Entfernen',async e=>{
+      if(!window.confirm('Dein Dokument von diesem Posten entfernen?')) return;
+      const button=e.currentTarget;
+      button.disabled=true;
+      try {
+        const {error}=await fkInviteDeadline(storage.remove([key]),15000,'FK-DOC-DELETE');
+        if(error) throw error;
+        if(here()) await fkLoadDocs(post,panel);
+      } catch {
+        if(here()) tell('Löschen nicht bestätigt. Öffne den Posten erneut.');
+      } finally { button.disabled=false; }
+    },'subtle danger'));
+    list.append(wrap);
+  }
+
+  if(rows.some(row=>row.name===actor)) return;
+
+  const picker=document.createElement('input');
+  picker.type='file';
+  picker.accept='.pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png';
+  picker.hidden=true;
+  const add=makeButton('Dokument hinzufügen',()=>picker.click());
+
+  picker.addEventListener('change',async ()=>{
+    const file=picker.files[0];
+    picker.value='';
+    if(!file || !here() || add.disabled) return;
+    add.disabled=true;
+    try {
+      tell('Datei wird vorbereitet …');
+      let content;
+      try {
+        content=await fkPrepareDocument(file);
+      } catch(error){
+        if(here()) tell(error?.message || 'Datei konnte nicht vorbereitet werden.');
+        return;
+      }
+
+      if(!here()) return;
+      tell('Dokument wird hochgeladen …');
+      try {
+        const {error}=await fkInviteDeadline(storage.upload(`${prefix}/${actor}`,content,{
+          upsert:false,contentType:content.type,cacheControl:'0'
+        }),30000,'FK-DOC-UPLOAD');
+        if(error) throw error;
+      } catch {
+        if(here()) await fkLoadDocs(post,panel,'Upload nicht bestätigt. Prüfe, ob das Dokument angezeigt wird.');
+        return;
+      }
+
+      if(here()){
+        const size=new Intl.NumberFormat('de-DE').format(Math.max(1,Math.round(content.size/1024)));
+        await fkLoadDocs(post,panel,`Dokument hochgeladen · ${size} KiB.`);
+      }
+    } finally { add.disabled=false; }
+  });
+  list.append(add,picker);
 }
