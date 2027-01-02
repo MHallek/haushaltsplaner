@@ -1101,11 +1101,170 @@ function openFamilies(){
   const add=canCreateFamily()?btn('＋ Familie erstellen','family-create','primary'):'';
   show('Familien',`<div class="fk-account-actions">${rows}</div>${add}`,{back:'account'});
 }
-function openFamily(){
+// Familienkonto: Familienleitung und Nachfolge
+
+function fkOpenDemoFamily(){
   if(!me?.active)return;
   const admin=me.role==='admin';
   const invite=admin&&!demo&&familyName?btn(linkIcon,'invite','subtle fk-icon-button','aria-label="Einladungslink kopieren" title="Einladungslink kopieren"'):'';
   show(familyName||'Familienmitglieder',`<div class="fk-member-list" aria-label="Familienmitglieder">${members.map(x=>`<div class="person"><span><strong>${esc(x.name)}</strong><br><span class="small muted">${x.role==='admin'?'Admin':'Mitglied'}${x.id===me.id?' · Du':''}${x.active?'':' · Gesperrt'}</span></span>${admin&&x.role==='member'&&x.id!==me.id?btn(x.active?'Sperren':'Freigeben',`member:${esc(x.id)}`):''}</div>`).join('')}</div>`,{headerActions:invite,back:demo?'account':'families'});
+}
+
+function openFamily() {
+  if (!me?.active) return;
+  if (demo) return fkOpenDemoFamily();
+  const actor = me.id, group = familyId;
+  if (!group) return;
+  const title = familyName || 'Familienmitglieder';
+  const here = el => modal.open && el?.isConnected && me?.id === actor && familyId === group;
+  show(title, '<div class="stack" data-fk-family-roles><p class="small muted" role="status">Mitglieder werden geladen …</p></div>', {back:'families'});
+  const loading = modal.querySelector('[data-fk-family-roles]');
+
+  void (async function loadRoster() {
+    try {
+      const [roster,leadership] = await Promise.all([
+        fkInviteDeadline(familyData('fk_family_roster', {family_arg:group}), 8000, 'FK-ROSTER'),
+        fkInviteDeadline(familyData('fk_leadership', {family_arg:group}), 8000, 'FK-LEADERSHIP')
+      ]);
+      if (!here(loading)) return;
+      const self = Array.isArray(roster) ? roster.find(x => x.id === actor && x.active) : null;
+      if (!self) {
+        loading.textContent = 'Du hast keinen aktiven Zugang zu dieser Familie.';
+        await reload();
+        return;
+      }
+      // Auch nach einer automatischen Übergabe stimmt das Einladungs-Icon sofort.
+      me = {...me, role:self.rank >= 1 ? 'admin' : 'member'};
+      const invite = self.rank >= 1 ? btn(linkIcon,'invite','subtle fk-icon-button',
+        'aria-label="Einladungslink kopieren" title="Einladungslink kopieren"') : '';
+      show(title, `<div class="fk-member-list" aria-label="Familienmitglieder" data-fk-family-roles>
+        ${roster.map(x => fkFamilyRoleRow(x,actor,leadership)).join('')}
+        <p class="form-error" role="status" data-fk-family-role-status></p>
+      </div>`, {headerActions:invite,back:'families'});
+      fkBindFamilyRoles(modal.querySelector('[data-fk-family-roles]'), roster, group, here, leadership);
+    } catch (error) {
+      if (!here(loading)) return;
+      loading.textContent = error?.code === 'PGRST202'
+        ? 'Das Supabase-Update für Familienrollen fehlt.' : 'Mitglieder konnten nicht geladen werden.';
+    }
+  })();
+}
+
+function fkFamilyRoleSpec(action) {
+  return ({
+    admin: ['Zum Familienadmin machen', '<path d="m12 2 8 4v6c0 4-3 7-8 10-5-3-8-6-8-10V6l8-4Z"/><path d="M12 8v8m-4-4h8"/>'],
+    transfer: ['Familienleitung übergeben', '<path d="m3 7 5 4 4-6 4 6 5-4-2 12H5L3 7Z"/>'],
+    member: ['Adminrechte entfernen', '<path d="m12 2 8 4v6c0 4-3 7-8 10-5-3-8-6-8-10V6l8-4Z"/><path d="M8 12h8"/>'],
+    remove: ['Aus der Familie entfernen', '<circle cx="8" cy="8" r="3"/><path d="M2 20v-1a6 6 0 0 1 12 0v1m3-9h5"/>'],
+    restore: ['Familienzugang wiederherstellen', '<circle cx="8" cy="8" r="3"/><path d="M2 20v-1a6 6 0 0 1 12 0v1m3-9h5m-2.5-2.5v5"/>']
+  })[action];
+}
+
+function fkFamilyRoleRow(x,actor,leadership) {
+  const label = ['Mitglied','Familienadmin','Super-Familienadmin'][x.rank] || 'Mitglied';
+  const succession = x.id === leadership?.leader && (leadership.can_propose || leadership.round)
+    ? `<button type="button" class="button subtle fk-icon-button fk-family-action-transfer" data-fk-family-succession
+      aria-label="Nachfolge ansehen" title="Nachfolge ansehen">${svg('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>')}</button>` : '';
+  const actions = (x.actions || []).map(action => {
+    const spec = fkFamilyRoleSpec(action);
+    if (!spec) return '';
+    const [title,path] = spec;
+    return `<button type="button" class="button subtle fk-icon-button fk-family-action-${action}"
+      data-fk-family-action="${action}" aria-label="${esc(title + ': ' + x.name)}" title="${esc(title)}">${svg(path)}</button>`;
+  }).join('');
+  return `<div class="person fk-family-role-row" data-fk-family-member="${esc(x.id)}">
+    <div class="fk-family-role-name"><strong>${esc(x.name)}</strong><br>
+      <span class="small muted">${x.removed ? 'Entfernt' : label + (x.active?'':' · Kein aktiver Zugang')}${x.id===actor?' · Du':''}</span>
+    </div>${actions || succession ? `<div class="fk-family-role-icons">${succession}${actions}</div>`:''}
+  </div>`;
+}
+
+function fkBindFamilyRoles(panel,roster,group,here,leadership) {
+  panel.querySelector('[data-fk-family-succession]')?.addEventListener('click',()=>{
+    if(here(panel) && !busy && !fetching && !replacingPage) fkOpenSuccession(roster,group,leadership,here);
+  });
+  const note = panel.querySelector('[data-fk-family-role-status]');
+  const controls = [...panel.querySelectorAll('[data-fk-family-action]')];
+  let busy = false;
+  panel.addEventListener('click',async event => {
+    const button = event.target.closest('button[data-fk-family-action]');
+    if (!button || busy || fetching || replacingPage || !here(panel)) return;
+    const user = roster.find(x => x.id === button.closest('[data-fk-family-member]')?.dataset.fkFamilyMember);
+    const action = button.dataset.fkFamilyAction;
+    if (!user?.actions.includes(action)) return;
+    const [label] = fkFamilyRoleSpec(action);
+    const question = `${user.name} · ${familyName || 'Diese Familie'}\n${label}?` +
+      (action === 'remove' ? '\n\nKonto, Zahlungsverlauf und andere Familien bleiben erhalten.' :
+       action === 'transfer' ? '\n\nDiese Person erhält die einzige Krone. Du bleibst Familienadmin.' : '');
+    if (!window.confirm(question) || !here(panel)) return;
+    busy = true;
+    controls.forEach(b => b.disabled = true);
+    note.textContent = '';
+    try {
+      await fkInviteDeadline(familyData('fk_family_manage', {
+        family_arg:group,target_arg:user.id,action_arg:action,expected_arg:user.state
+      }),12000,'FK-FAMILY-MANAGE');
+      await reload();
+      if (here(panel)) {
+        openFamily();
+        info(action === 'remove' ? 'Aus der Familie entfernt.' :
+          action === 'restore' ? 'Familienzugang wiederhergestellt.' : 'Familienrolle geändert.');
+      }
+    } catch (error) {
+      if (here(panel)) note.textContent = error?.code === 'FK-FAMILY-MANAGE'
+        ? 'Keine Antwort erhalten. Öffne die Familienansicht erneut und prüfe den Stand.' : message(error);
+    } finally {
+      busy = false;
+      controls.forEach(b => b.disabled = false);
+    }
+  });
+}
+
+function fkOpenSuccession(roster,group,status,here){
+  const v=status.round;
+  const leader=roster.find(x=>x.id===status.leader)?.name || 'Die Familienleitung';
+  const candidate=roster.find(x=>x.id===v?.nominee)?.name || 'Familienmitglied';
+  const action=(key,label,cls='subtle')=>`<button type="button" class="button ${cls}" data-fk-succession-action="${key}">${label}</button>`;
+  const view=v ? `<strong>Vorgeschlagen: ${esc(candidate)}</strong>
+    <p class="small muted">${v.count} von ${v.required} Familienadmins haben zugestimmt.</p>
+    <p class="small muted">${v.deadline ? `Frist bis ${esc(new Date(v.deadline).toLocaleString('de-DE',{dateStyle:'medium',timeStyle:'short',timeZone:'Europe/Berlin'}))} (Berliner Zeit). Ein erneuter Login der Familienleitung stoppt die Übergabe.` :
+      v.mail_failed ? 'Die Mailzustellung konnte nicht bestätigt werden. Es läuft keine Frist. Ihr könnt den Vorschlag zurückziehen und euch neu abstimmen.' :
+      v.count < v.required ? 'Alle Familienadmins müssen demselben Vorschlag zustimmen.' :
+      !v.accepted ? 'Die vorgeschlagene Person muss die Leitung noch annehmen.' :
+      'Zustellung der Warnmail ausstehend. Erst danach beginnen die 14 Tage.'}</p>
+    ${v.may_approve ? action('approve','Vorschlag bestätigen','primary') : ''}
+    ${v.may_accept ? action('accept','Leitung annehmen','primary') : ''}
+    ${v.may_stop ? action('stop','Leitung behalten','primary') : ''}
+    ${v.may_withdraw ? action('withdraw','Vorschlag zurückziehen') : ''}` :
+    `<p class="small muted">${esc(leader)} hat sich seit mindestens einem Monat nicht neu angemeldet. Einigt euch zuerst auf eine Person.</p>
+      <label class="field">Neue Familienleitung<select data-fk-nominee><option value="">Bitte auswählen</option>
+      ${roster.filter(x=>x.active && x.id!==status.leader).map(x=>`<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</select></label>
+      ${action('propose','Person vorschlagen & zustimmen','primary')}`;
+  show('Familienleitung · Nachfolge',`<div class="stack" data-fk-succession>${view}
+    <p class="small muted" role="status" data-fk-succession-status></p>
+  </div>`,{back:'fk-family-roster'});
+  const panel=modal.querySelector('[data-fk-succession]');
+  const notice=panel.querySelector('[data-fk-succession-status]');
+  const controls=[...panel.querySelectorAll('button,select')];
+  let busy=false;
+  panel.addEventListener('click',async e=>{
+    const b=e.target.closest('[data-fk-succession-action]');
+    if(!b || busy || !here(panel) || fetching || replacingPage) return;
+    const choice=b.dataset.fkSuccessionAction;
+    const nominee=panel.querySelector('[data-fk-nominee]')?.value;
+    if(choice==='propose' && !nominee){notice.textContent='Wähle zuerst eine Person aus.';return;}
+    const questions={propose:'Vorschlag speichern und für diese Person stimmen?',approve:'Dieser Person als neuer Familienleitung zustimmen?',
+      accept:'Die Leitung übernehmen, falls die Frist ohne erneute Anmeldung abläuft?',stop:'Den Nachfolgevorschlag stoppen?',withdraw:'Den Vorschlag für alle zurückziehen?'};
+    if(!window.confirm(questions[choice]) || !here(panel)) return;
+    busy=true;
+    controls.forEach(c=>c.disabled=true);
+    try{
+      await fkInviteDeadline(familyData('fk_leadership',{family_arg:group,action_arg:choice,
+        target_arg:nominee || null,proposal_arg:v?.id || null}),10000,'FK-LEADERSHIP');
+      if(here(panel)) {openFamily();info('Gespeichert.');}
+    }catch(e){if(here(panel)) notice.textContent=message(e);}
+    finally{busy=false;controls.forEach(c=>c.disabled=false);}
+  });
 }
 function openCreateFamily(){
   if(!canCreateFamily())return;
@@ -1613,6 +1772,7 @@ document.addEventListener('click',async e=>{
     if(action==='fk-back' && me?.active){
       if(id==='account') return openAccount();
       if(id==='families') return openFamilies();
+      if(id==='fk-family-roster') return openFamily();
       if(id==='fk-new-menu') return fkNewMenu();
       if(id==='fk-draft')return fkOpenDraft(modal.querySelector('form')?.dataset.id);
       if(id==='fk-post'){
@@ -1708,7 +1868,7 @@ document.addEventListener('click',async e=>{
       const p=posts.find(x=>x.id===id); if(!p||!window.confirm(`„${p.title}“ stornieren? Bei einer Serie betrifft das nur diesen Termin.`))return;
       if(demo)p.cancelled=true;else await rpc('fk_group_cancel',{family_arg:familyId,post_arg:id});modal.close();await reload();info('Posten storniert.');
     }
-    if(action==='member'){
+    if(action==='member' && demo){
       const x=members.find(x=>x.id===id); if(!x||!window.confirm(`${x.name}: Zugang ${x.active?'sperren':'freigeben'}?`))return;
       if(demo)x.active=!x.active;else await rpc('fk_group_set_member',{family_arg:familyId,target:id,enabled:!x.active});modal.close();await reload();info('Zugang aktualisiert.');
     }
@@ -1943,10 +2103,9 @@ async function fkOpenAdmin(){
       <p class="small muted" data-fk-presence>${fkPresence(u)}</p>
       <div class="fk-account-actions"><p class="small muted">${u.admin?'App-Admin · ':''}${!u.confirmed?'E-Mail unbestätigt · ':''}${u.groups.length?'Familien:':'Keine Familie'}</p>
         ${u.groups.map(g=>`<p class="small fk-admin-text">${esc(g.name)} · ${g.role==='admin'?'Familienadmin':'Mitglied'}${g.active?'':' · gesperrt'}</p>
-          ${!u.admin && !u.blocked && !u.inactive && u.confirmed && g.active && g.role==='member'
-            ? `<button type="button" class="button subtle" data-command="promote" data-family="${esc(g.id)}">Zum Familienadmin machen</button>`:''}`).join('')}
+          `).join('')}
       </div>
-      ${u.admin?'':`<div class="row">${u.deleting?'':u.blocked?icon('unban','App-Sperre aufheben'):icon('ban','App-Zugang sperren')}${icon('delete',u.deleting?'Löschung wiederholen':'Konto löschen')}</div>`}
+      ${u.admin || u.family_leader ? '' : `<div class="row">${u.deleting?'':u.blocked?icon('unban','App-Sperre aufheben'):icon('ban','App-Zugang sperren')}${icon('delete',u.deleting?'Löschung wiederholen':'Konto löschen')}</div>`}
     </article>`).join('')}
 `;
 

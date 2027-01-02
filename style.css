@@ -226,3 +226,13 @@ body.fk-glow-ready::before {
 }
 .fk-payment-note-copy > span { white-space: pre-wrap; }
 .person .fk-payment-note-copy { margin-block-start: 5px; }
+
+/* Familienkonto: Familienleitung und Nachfolge */
+.fk-family-role-row { gap: 8px; min-height: 57px; }
+.fk-family-role-name { min-width: 0; overflow-wrap: anywhere; }
+.fk-family-role-icons { display: flex; flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
+.fk-family-role-icons .fk-family-action-admin { color: var(--accent); }
+.fk-family-role-icons .fk-family-action-transfer { color: #f7c76a; }
+.fk-family-role-icons .fk-family-action-remove { color: #ff858e; }
+.fk-family-role-icons .fk-family-action-restore { color: var(--mint); }
+[data-fk-family-role-status]:not(:empty) { margin-top: 10px; }
