@@ -250,6 +250,190 @@ function fkBulkItemList(data,actor) {
     <div><strong>Dir geschuldet · ${money(incoming.reduce((n,x)=>n+x.cents,0))}</strong>${rows(incoming)}</div></div>`;
 }
 
+// Familienkonto: Live-Hinweis zur Zahlungsauswahl
+function fkMountPayLive(panel, ctx, recipient, isBusy) {
+  const next = panel.querySelector('[data-fk-bulk-next]');
+  const notice = document.createElement('p');
+  notice.className = 'small muted';
+  notice.setAttribute('role', 'status');
+  notice.setAttribute('aria-atomic', 'true');
+  notice.hidden = true;
+  panel.prepend(notice);
+
+  const view = document.createElement('button');
+  view.type = 'button';
+  view.className = 'button primary';
+  view.hidden = true;
+  view.style.display = 'none';
+  next.after(view);
+
+  let activeId = null, foundOpen = false, peerEditing = false, opening = false;
+  let lease = null, timer = null, flight = null, epoch = 0;
+  let touched = Date.now(), beatAfter = 0;
+  let disposed = false, paused = document.hidden;
+  const person = name(recipient);
+  const here = () => ctx.here(panel) && !!me?.active;
+  const blocked = () => !!activeId || foundOpen;
+
+  function paint() {
+    if (disposed || !here()) return;
+    const text = activeId ? `Mit ${person} läuft bereits ein Ausgleich.` :
+      foundOpen ? 'Der Ausgleich ist nicht mehr offen. Lade die Posten neu.' :
+      peerEditing ? `${person} wählt gerade Posten für einen Ausgleich aus.` : '';
+    if (notice.textContent !== text) notice.textContent = text;
+    notice.hidden = !text;
+    next.hidden = blocked();
+    next.style.display = blocked() ? 'none' : '';
+    view.hidden = !blocked();
+    view.style.display = blocked() ? '' : 'none';
+    view.textContent = activeId ? 'Ausgleich ansehen' : 'Posten neu laden';
+    view.disabled = opening || isBusy();
+  }
+
+  async function rpc(action, token) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 5000);
+    try {
+      const req = client.schema('familienkonto').rpc('fk_pay_select_status', {
+        family_arg: ctx.group, peer_arg: recipient, action_arg: action, lease_arg: token
+      });
+      const {data, error} = await req.abortSignal(controller.signal);
+      if (error) throw error;
+      return data;
+    } finally { clearTimeout(timeout); }
+  }
+
+  function stopAdvertising() {
+    const old = lease;
+    if (!old) return;
+    lease = null;
+    beatAfter = 0;
+    // Falls gerade gesendet wird, erst danach den exakt gleichen Token beenden.
+    // Falls das Netz weg ist, läuft der Eintrag serverseitig von selbst ab.
+    void Promise.resolve(flight).catch(() => {}).then(() => {
+      if (me?.id === ctx.actor && familyId === ctx.group) return rpc('clear', old);
+    }).catch(() => {});
+  }
+
+  function schedule(delay = 0) {
+    clearTimeout(timer);
+    timer = null;
+    if (disposed) return;
+    if (!here()) return dispose();
+    if (paused || document.hidden || flight) return;
+    timer = setTimeout(tick, delay);
+  }
+
+  async function tick() {
+    if (disposed || !here()) return dispose();
+    if (paused || document.hidden || flight) return;
+    const gen = epoch, now = Date.now();
+    const advertise = !blocked() && now - touched < 45000;
+    if (!advertise) stopAdvertising();
+    const beat = advertise && now >= beatAfter;
+    if (beat) {
+      if (!lease) lease = uid();
+      beatAfter = now + 10000;
+    }
+    const req = rpc(beat ? 'beat' : 'read', beat ? lease : null);
+    flight = req;
+    let delay = 4000;
+    try {
+      const data = await req;
+      if (disposed || gen !== epoch || !here()) return;
+      if (typeof data?.peer_editing !== 'boolean') throw Error('Status nicht verfügbar');
+      activeId = typeof data.active_id === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(data.active_id)
+        ? data.active_id : null;
+      if (activeId) {
+        foundOpen = true;
+        stopAdvertising();
+      }
+      peerEditing = !activeId && data.peer_editing;
+      paint();
+    } catch {
+      delay = 8000;
+      if (!disposed && gen === epoch && here()) {
+        // Ein Verbindungsfehler hebt keine bereits angezeigte Zahlungssperre auf.
+        peerEditing = false;
+        paint();
+      }
+    } finally {
+      if (flight === req) flight = null;
+      schedule(gen === epoch ? delay : 0);
+    }
+  }
+
+  function touch(event) {
+    if (!event.isTrusted || paused || document.hidden || blocked() || !here()) return;
+    touched = Date.now();
+    if (!lease) schedule();
+  }
+
+  function pause() {
+    if (disposed || paused) return;
+    paused = true;
+    ++epoch;
+    clearTimeout(timer);
+    stopAdvertising();
+    peerEditing = false;
+    paint();
+  }
+
+  function resume() {
+    if (disposed || !paused || document.hidden) return;
+    paused = false;
+    touched = 0; // Nach Rückkehr erst bei neuer Interaktion wieder Anwesenheit melden.
+    schedule();
+  }
+
+  function visibility() { if (document.hidden) pause(); else resume(); }
+  function close() { if (!here()) dispose(); }
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    ++epoch;
+    clearTimeout(timer);
+    stopAdvertising();
+    observer.disconnect();
+    modal.removeEventListener('close', close);
+    document.removeEventListener('visibilitychange', visibility);
+    window.removeEventListener('pagehide', pause);
+    window.removeEventListener('pageshow', resume);
+    panel.removeEventListener('pointerdown', touch);
+    panel.removeEventListener('keydown', touch);
+  }
+
+  view.addEventListener('click', async () => {
+    if (!here() || opening || isBusy() || !blocked()) return;
+    if (activeId) return fkOpenBulk(activeId);
+    opening = true;
+    paint();
+    try {
+      await reload();
+      if (!here()) return;
+      if (!fkPayableTo(recipient).some(p => p.due <= fkBerlinDay())) {
+        modal.close();
+        info('Für diese Person ist aktuell nichts fällig.');
+      } else {
+        fkOpenPersonPay(recipient, true);
+      }
+    } catch {
+      if (here()) info('Die Posten konnten nicht neu geladen werden.');
+    } finally { opening = false; paint(); }
+  });
+
+  const observer = new MutationObserver(close);
+  observer.observe(modal, {childList:true});
+  modal.addEventListener('close', close);
+  document.addEventListener('visibilitychange', visibility);
+  window.addEventListener('pagehide', pause);
+  window.addEventListener('pageshow', resume);
+  panel.addEventListener('pointerdown', touch);
+  panel.addEventListener('keydown', touch);
+  schedule();
+  return { blocksStart: blocked, paint, refresh: () => schedule() };
+}
+
 function fkOpenPersonPay(recipient, fromBack = false) {
   if (demo) return;
   const today = fkBerlinDay();
@@ -283,6 +467,7 @@ function fkOpenPersonPay(recipient, fromBack = false) {
   const lookup = new Map([...rows,...credits].map(p => [p.id,p]));
   const picked = controls => controls.filter(b => b.checked).map(b => lookup.get(b.value));
   let attempted = false, busy = false;
+  let live;
 
   function sync() {
     const chosen = picked(boxes);
@@ -298,6 +483,7 @@ function fkOpenPersonPay(recipient, fromBack = false) {
     const offset = picked(creditBoxes), amount = gross - credit;
     const valid = chosen.length > 0 && chosen.length+offset.length <= 100 && amount >= 0 && amount <= 99999999;
     next.disabled = busy || !valid;
+    live?.paint();
     for (const box of boxes) box.disabled = attempted;
     for (const box of creditBoxes) {
       box.disabled = attempted || (!box.checked && available(lookup.get(box.value)) > amount);
@@ -320,7 +506,7 @@ function fkOpenPersonPay(recipient, fromBack = false) {
   }
   panel.addEventListener('change',sync);
   next.addEventListener('click',async () => {
-    if (!ctx.here(panel) || next.disabled) return;
+    if (!ctx.here(panel) || next.disabled || live?.blocksStart()) return;
     const chosen = picked(boxes), offset = picked(creditBoxes);
     if (!offset.length && chosen.length === 1) return fkOpenBankPayment(chosen[0].id,true);
     const expected = Object.fromEntries(chosen.map(p => [p.id,available(p)]));
@@ -337,12 +523,14 @@ function fkOpenPersonPay(recipient, fromBack = false) {
     } catch (e) {
       if (!ctx.here(panel)) return;
       busy = false;
+      live?.refresh();
       if (e?.code === 'P0001') attempted = false;
       sync();
       note.textContent = e?.code === 'P0001' ? e.message :
         'Nicht bestätigt. Wiederhole dieselbe Auswahl oder lade die Übersicht neu. Nicht erneut überweisen.';
     }
   });
+  live = fkMountPayLive(panel, ctx, recipient, () => busy);
   sync();
 }
 
