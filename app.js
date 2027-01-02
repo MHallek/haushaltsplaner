@@ -215,9 +215,43 @@ function render() {
 
 // Familienkonto: fällige Summen und Sammelzahlung
 
+// Familienkonto: Verrechnung in der Postenauswahl
+function fkOffsetRpc(ctx,command,id,extra={}) {
+  return fkInviteDeadline(familyData('fk_bulk_offset',{
+    command_arg:command, family_arg:ctx.group, id_arg:id, ...extra
+  }),12000,'FK-BULK');
+}
+
+function fkOffsetChoices(rows) {
+  if (!rows.length) return '';
+  return `<details class="fk-payment-more"><summary>Gegenposten verrechnen</summary>
+    <fieldset class="fk-share-list"><legend>Das schuldet dir die andere Person</legend>
+    ${rows.map(p=>`<label class="fk-share-choice">
+      <input type="checkbox" data-fk-offset value="${esc(p.id)}">
+      <span style="min-width:0;overflow-wrap:anywhere"><strong>${esc(p.title)}</strong><br>
+        <span class="small muted">${shortDay(p.due)}</span></span>
+      <strong style="margin-inline-start:auto;white-space:nowrap">−${money(available(p))}</strong>
+    </label>`).join('')}</fieldset>
+  </details>`;
+}
+
+function fkBulkItemList(data,actor) {
+  const offset = data.items.some(x => x.payer && x.payer !== data.payer);
+  const rows = items => items.map(x=>`<div class="person small"><span>${esc(x.title)} · ${shortDay(x.due)}</span><strong>${money(x.cents)}</strong></div>`).join('');
+  if (!offset) return rows(data.items);
+  const out = data.items.filter(x=>x.payer===actor);
+  const incoming = data.items.filter(x=>x.payer!==actor);
+  return `<div class="stack"><div><strong>Du schuldest · ${money(out.reduce((n,x)=>n+x.cents,0))}</strong>${rows(out)}</div>
+    <div><strong>Dir geschuldet · ${money(incoming.reduce((n,x)=>n+x.cents,0))}</strong>${rows(incoming)}</div></div>`;
+}
+
 function fkOpenPersonPay(recipient, fromBack = false) {
   if (demo) return;
-  const rows = fkPayableTo(recipient).filter(p => p.due <= fkBerlinDay());
+  const today = fkBerlinDay();
+  const rows = fkPayableTo(recipient).filter(p => p.due <= today);
+  const credits = posts.filter(p => p.payer === recipient && p.recipient === me.id &&
+    p.due <= today && !finished(p) && !pending(p) && available(p) > 0)
+    .sort((a,b)=>a.due.localeCompare(b.due)||a.id.localeCompare(b.id));
   if (!rows.length) {
     info('Für diese Person ist aktuell nichts fällig.');
     return;
@@ -236,44 +270,54 @@ function fkOpenPersonPay(recipient, fromBack = false) {
         <strong style="margin-inline-start:auto;white-space:nowrap">${money(available(p))}</strong>
       </label>`).join('')}
     </fieldset>
+    ${fkOffsetChoices(credits)}
     <p class="small muted" role="status" data-fk-bulk-note></p>
     <button type="button" class="button primary" data-fk-bulk-next></button>
   </div>`);
 
   const panel = modal.querySelector('[data-fk-bulk-select]');
-  const boxes = [...panel.querySelectorAll('input')];
+  const boxes = [...panel.querySelectorAll('input:not([data-fk-offset])')];
+  const creditBoxes = [...panel.querySelectorAll('[data-fk-offset]')];
   const next = panel.querySelector('[data-fk-bulk-next]');
   const note = panel.querySelector('[data-fk-bulk-note]');
-  const lookup = new Map(rows.map(p => [p.id,p]));
-  const picked = () => boxes.filter(b => b.checked).map(b => lookup.get(b.value));
+  const lookup = new Map([...rows,...credits].map(p => [p.id,p]));
+  const picked = controls => controls.filter(b => b.checked).map(b => lookup.get(b.value));
   let attempted = false, busy = false;
 
   function sync() {
-    const chosen = picked(), amount = fkTotal(chosen);
-    const valid = chosen.length > 0 && chosen.length <= 100 && amount <= 99999999;
+    const chosen = picked(boxes), offset = picked(creditBoxes);
+    const gross = fkTotal(chosen), credit = fkTotal(offset), amount = gross-credit;
+    const valid = chosen.length > 0 && chosen.length+offset.length <= 100 && amount >= 0 && amount <= 99999999;
     next.disabled = busy || !valid;
-    for (const b of boxes) b.disabled = attempted;
-    next.textContent = busy ? 'Wird vorbereitet …' :
-      chosen.length ? `GiroCode für ${money(amount)}` : 'Posten auswählen';
-    note.textContent = !valid && chosen.length ? 'Wähle höchstens 100 Posten innerhalb des Betragslimits.' : '';
+    for (const b of [...boxes,...creditBoxes]) b.disabled = attempted;
+    next.textContent = busy ? 'Wird vorbereitet …' : !chosen.length ? 'Posten auswählen' :
+      amount < 0 ? 'Auswahl anpassen' : amount === 0 ? 'Ohne Überweisung verrechnen' :
+      `GiroCode für ${money(amount)}`;
+    note.textContent = !chosen.length ? '' : amount < 0 ?
+      'Die Gegenposten sind höher. Wähle weniger davon oder lass die andere Person den Ausgleich starten.' :
+      !valid ? 'Maximal 100 Posten innerhalb des Betragslimits.' : credit ?
+      `${money(gross)} offen − ${money(credit)} Gegenposten = ${money(amount)} zu überweisen` : '';
   }
   panel.addEventListener('change',sync);
   next.addEventListener('click',async () => {
     if (!ctx.here(panel) || next.disabled) return;
-    const chosen = picked();
-    if (chosen.length === 1) return fkOpenBankPayment(chosen[0].id,true);
+    const chosen = picked(boxes), offset = picked(creditBoxes);
+    if (!offset.length && chosen.length === 1) return fkOpenBankPayment(chosen[0].id,true);
     const expected = Object.fromEntries(chosen.map(p => [p.id,available(p)]));
     attempted = true;
     busy = true;
     sync();
     try {
-      const data = await fkBulkRpc(ctx,'start',request,{peer_arg:recipient,expected_arg:expected});
-      if (!ctx.here(panel)) return;
-      fkShowBulk(data,ctx);
+      const data = offset.length
+        ? await fkOffsetRpc(ctx,'start',request,{peer_arg:recipient,outgoing_arg:expected,
+            credit_arg:Object.fromEntries(offset.map(p=>[p.id,available(p)]))})
+        : await fkBulkRpc(ctx,'start',request,{peer_arg:recipient,expected_arg:expected});
+      if (ctx.here(panel)) fkShowBulk(data,ctx);
       void reload().catch(() => {});
     } catch (e) {
       if (!ctx.here(panel)) return;
       busy = false;
+      if (e?.code === 'P0001') attempted = false;
       sync();
       note.textContent = e?.code === 'P0001' ? e.message :
         'Nicht bestätigt. Wiederhole dieselbe Auswahl oder lade die Übersicht neu. Nicht erneut überweisen.';
@@ -307,7 +351,7 @@ function fkBulkCards(waiting) {
   if (!batches.size) return '';
   return `<section class="section stack" aria-label="Laufende Sammelzahlungen">${
     [...batches].map(([id,x]) => settingsRow(
-      `Sammelzahlung · ${name(x.peer)}`,
+      `Zahlungsausgleich · ${name(x.peer)}`,
       x.state === 'prepared' ? 'Überweisung vorbereitet' : 'Wartet auf Bestätigung',
       `fk-bulk-open:${esc(id)}`
     )).join('')
@@ -330,7 +374,10 @@ async function fkOpenBulk(id) {
 function fkShowBulk(data,ctx) {
   const sender = data.payer === ctx.actor;
   const amount = money(data.amount);
-  const title = {
+  const zero = data.amount === 0;
+  const offset = data.items.some(x=>x.payer && x.payer!==data.payer);
+  const title = zero ? ({reported:'Ausgleich ohne Überweisung',confirmed:'Ausgleich abgeschlossen',
+    voided:'Ausgleich zurückgezogen'}[data.state] || 'Ausgleich') : {
     prepared:'Überweisung vorbereitet',
     reported:'Wartet auf Bestätigung',
     confirmed:'Sammelzahlung erledigt',
@@ -338,25 +385,30 @@ function fkShowBulk(data,ctx) {
   }[data.state] || 'Sammelzahlung';
   const button = (action,label,kind='subtle') =>
     `<button type="button" class="button ${kind}" data-fk-bulk-action="${action}">${esc(label)}</button>`;
-  const prepared = data.state === 'prepared' && sender;
-  const actions = prepared
+  const prepared = data.state === 'prepared' && sender && !zero;
+  const actions = zero ? (data.state === 'reported' ? (sender
+    ? button('withdraw-zero','Ausgleich zurückziehen')
+    : button('confirm','Verrechnung bestätigen','primary')) : '') : prepared
     ? button('report',`Ich habe ${amount} überwiesen`,'primary') +
       button('release','Nicht überwiesen · aufheben')
     : data.state === 'reported' && !sender
-      ? button('confirm',`${amount} erhalten · bestätigen`,'primary') : '';
+      ? button('confirm',offset?`${amount} erhalten & verrechnen`:`${amount} erhalten · bestätigen`,'primary') : '';
 
   show(title,`<div class="stack" data-fk-bulk-view>
     <div class="panel fk-payment-summary">
       <span class="small muted">${sender?'An':'Von'} ${esc(name(sender?data.recipient:data.payer))}</span>
       <strong class="sum">${amount}</strong>
-      <span class="small muted">Verwendungszweck: ${esc(data.reference)}</span>
+      ${zero?'':`<span class="small muted">Verwendungszweck: ${esc(data.reference)}</span>`}
     </div>
-    ${data.state==='reported'?`<p class="small muted">${sender
+    ${zero && data.state==='reported'?`<p class="small muted">${sender
+      ? 'Kein Geld senden. Die andere Person bestätigt den Ausgleich.'
+      : 'Kein Geld wurde angefordert. Bestätige, wenn die Posten stimmen.'}</p>`:''}
+    ${!zero && data.state==='reported'?`<p class="small muted">${sender
       ? 'Nicht erneut überweisen. Die andere Person bestätigt den Eingang.'
       : 'Bestätige erst, wenn Betrag und Verwendungszweck auf deinem Konto stimmen.'}</p>`:''}
     ${prepared?'<div class="stack" data-fk-bulk-qr></div>':''}
     <details class="fk-payment-more"><summary>${data.items.length} ausgewählte Posten</summary>
-      <div>${data.items.map(x=>`<div class="person small"><span>${esc(x.title)}</span><strong>${money(x.cents)}</strong></div>`).join('')}</div>
+      <div>${fkBulkItemList(data,ctx.actor)}</div>
     </details>
     ${actions}<p class="small muted" role="status" data-fk-bulk-error></p>
   </div>`);
@@ -376,7 +428,9 @@ function fkShowBulk(data,ctx) {
     controls.forEach(el => el.disabled = true);
     error.textContent = '';
     try {
-      const fresh = await fkBulkRpc(ctx,action,data.id);
+      const fresh = action==='withdraw-zero'
+        ? await fkOffsetRpc(ctx,action,data.id)
+        : await fkBulkRpc(ctx,action,data.id);
       if (ctx.here(panel)) fkShowBulk(fresh,ctx);
       await reload();
     } catch (e) {
