@@ -21,6 +21,8 @@ let app = replace(read('app.js'),'./config.js',`./config.js${tag}`);
 const importPath=app.match(/import\(['"](\.\/vendor\/supabase\.(?:mjs|js))['"]\)/)?.[1];
 if (!importPath) throw Error('Supabase-Import nicht gefunden.');
 app = replace(app,importPath,`./vendor/supabase.js${tag}`);
+require('esbuild').transformSync(app, {loader:'js', format:'esm', sourcefile:'app.js'});
+
 fs.accessSync(vendor,fs.constants.R_OK);
 fs.mkdirSync(path.join('dist','vendor'),{recursive:true});
 for (const f of ['config.js','style.css','icon.svg','icon-192.png','icon-512.png','manifest.webmanifest']) fs.copyFileSync(f,path.join('dist',f));

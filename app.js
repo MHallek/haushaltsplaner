@@ -22,6 +22,7 @@ const available = p => p.amount-p.fk_payments.filter(x=>x.status==='confirmed').
 const pending = p => p.fk_payments.find(x=>x.status==='pending');
 const finished = p => p.cancelled || available(p)===0;
 let client, generation=0, fetching=false, email='', timeout, filter='all', me=null, members=[], posts=[];
+let fkDrafts = []; const demoDrafts = [];
 const demoPeople = [{id:'you',name:'Marvin',role:'admin',active:true},{id:'mom',name:'Mama',role:'member',active:true},{id:'dad',name:'Papa',role:'member',active:true}];
 const sample = (id,title,payer,recipient,amount,offset, extra={}) => ({id,title,payer,recipient,amount,due:day(offset),created_by:payer,cancelled:false,series_id:null,fk_payments:[],...extra});
 const demoPosts = [sample('p1','Autoversicherung','you','mom',24000,-3,{series_id:'sample'}),sample('p2','Amazon Prime','mom','you',4500,10,{series_id:'sample'}),sample('p3','Familieneinkauf','dad','you',3600,6,{fk_payments:[{id:'initial',status:'confirmed',amount:1200}]}),sample('p4','Streaming-Abo','you','dad',1299,21,{series_id:'sample'}),sample('p5','Kinokarten','you','dad',1800,-12,{fk_payments:[{id:'already',amount:1800,status:'confirmed'}]}),sample('p6','Blumen','mom','dad',1500,5)];
@@ -113,7 +114,8 @@ function render(){
     <section class="section" aria-labelledby="list-title"><div class="section-head"><h2 id="list-title">${filter==='done'?'Erledigt und storniert':'Fälligkeiten'}</h2>${btn('+ Posten','new','primary')}</div>
     <div class="filters" role="group" aria-label="Posten filtern">${filters.map(([key,text])=>btn(text,`filter:${key}`,'',`aria-pressed="${filter===key}"`)).join('')}</div>
     <div class="list">${showPosts.length?showPosts.map(card).join(''):`<p class="panel empty muted">${filter==='done'?'Hier erscheinen erledigte und stornierte Posten.':'Hier gibt es gerade keine offenen Posten.'}</p>`}</div></section>
-    ${demo?'<footer class="small muted fk-dash-footer">Beispieldaten · Änderungen gehen beim Neuladen verloren.</footer>':''}`,btn(personIcon,'account','subtle fk-icon-button','aria-label="Konto und Einstellungen" aria-haspopup="dialog"'));
+    ${fkDraftSection()}
+${demo?'<footer class="small muted fk-dash-footer">Beispieldaten · Änderungen gehen beim Neuladen verloren.</footer>':''}`,btn(personIcon,'account','subtle fk-icon-button','aria-label="Konto und Einstellungen" aria-haspopup="dialog"'));
 }
 function card(p){
   const overdue=p.due<day()&&!finished(p);
@@ -122,16 +124,19 @@ function card(p){
 }
 function openNew(){
   const choices=members.filter(x=>x.active&&x.id!==me.id);
-  if(!choices.length) return show('Neuer Posten','<p class="muted">Sobald ein weiteres aktives Familienmitglied eingerichtet ist, kannst du einen Posten anlegen.</p>');
   show('Neuer Posten',`<form class="stack" data-form="new">
     <label class="field">Richtung<select name="side"><option value="pay">Ich zahle</option><option value="get">Ich bekomme</option></select></label>
-    <label class="field">Familienmitglied<select name="person">${choices.map(x=>`<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</select></label>
+    <label class="field">Familienmitglied<select name="person"><option value="">Später zuteilen</option>${choices.map(x=>`<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</select></label>
     <label class="field">Wofür?<input required maxlength="80" name="title" placeholder="z. B. Autoversicherung"></label>
     <div class="split"><label class="field">Betrag in Euro<input required name="amount" inputmode="decimal" maxlength="10" placeholder="0,00"></label><label class="field">Fällig am<input required name="due" type="date" value="${day()}" min="1900-01-01" max="2099-12-31"></label></div>
     <label class="field">Wiederholung<select name="cadence"><option value="once">Einmalig</option><option value="month">Monatlich</option><option value="year">Jährlich</option></select></label>
     <div id="series-fields" hidden><label class="field">Anzahl inklusive erstem Termin<input name="count" inputmode="numeric" type="number" disabled></label><p class="small muted">Alle Termine werden gleich angelegt. Fehlt der Kalendertag, gilt der letzte Tag des Monats.</p></div>
-    <p class="form-error" role="alert"></p><button class="button primary" type="submit">Posten speichern</button></form>`);
+    <p class="form-error" role="alert"></p><button class="button primary" type="submit" data-fk-post-save>Als Entwurf speichern</button></form>`);
   const form=modal.querySelector('form'); form.dataset.request=uid();
+  form.elements.person.addEventListener('change', () => {
+    form.querySelector('[data-fk-post-save]').textContent =
+      form.elements.person.value ? 'Posten speichern' : 'Als Entwurf speichern';
+  });
   form.elements.cadence.addEventListener('change',()=>{
     const val=form.elements.cadence.value, count=form.elements.count; const yearly=val==='year';
     document.querySelector('#series-fields').hidden=val==='once'; count.disabled=val==='once'; count.min=2; count.max=yearly?10:24; count.value=yearly?3:12; count.required=!count.disabled;
@@ -363,14 +368,15 @@ function showInvitation(session){
     </section>`);
 }
 function login(nextMessage=''){
-  me=null; posts=[]; members=[];
+  me=null; posts=[]; members=[]; fkDrafts=[];
   root.innerHTML=shell(`<section class="panel login stack"><p class="label">Privater Familienbereich</p><h1>${inviteToken?(email?'E-Mail bestätigen':'Konto einrichten'):'Anmelden'}</h1><p class="muted">${email?'Gib den Code aus deiner E-Mail ein. Schau auch im Spamordner nach.':inviteToken?(fkShareTokenPattern.test(inviteToken)?'Gib deine E-Mail-Adresse ein. Wir schicken dir einen Einmalcode. Hast du schon ein Konto, verwende dieselbe Adresse.':'Melde dich mit der E-Mail-Adresse an, für die du eingeladen wurdest.'):'Melde dich mit der E-Mail-Adresse an, die für dich eingerichtet wurde.'}</p>
     ${nextMessage?`<p class="notice neutral small">${esc(nextMessage)}</p>`:''}
     ${email?`<form class="stack" data-form="verify"><label class="field">Einmalcode für ${esc(email)}<input required name="code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6,10}" minlength="6" maxlength="10"></label><p class="form-error" role="alert"></p><button class="button primary" type="submit">${inviteToken?'Code bestätigen':'Anmelden'}</button><div class="split">${btn('Code erneut anfordern','resend')}${btn('Adresse ändern','email')}</div></form>`:`<form class="stack" data-form="email"><label class="field">E-Mail-Adresse<input required name="email" type="email" autocomplete="email" maxlength="254" placeholder="name@beispiel.de"></label><p class="form-error" role="alert"></p><button class="button primary" type="submit">Einmalcode anfordern</button>${!inviteToken?btn('Mit Passwort anmelden','password-login'):''}</form>`}</section>`);
 }
 function demoLoad(id=me?.id||'you'){
   me=demoPeople.find(x=>x.id===id&&x.active)||demoPeople[0]; members=demoPeople.slice();
-  posts=demoPosts.filter(p=>p.payer===me.id||p.recipient===me.id); render();
+  posts=demoPosts.filter(p=>p.payer===me.id||p.recipient===me.id);
+  fkDrafts=demoDrafts.filter(d=>d.owner===me.id); render();
 }
 async function familyData(method,args){
   const {data,error}=await client.rpc(method,args);
@@ -424,7 +430,10 @@ async function load(session,preferredFamily){
     if(familyId!==group.id&&modal.open)modal.close();
     familyId=group.id; familyName=group.name;families=groups;
     rememberFamily(actor,group.id);
-    [me,members,posts]=[profile,people,items]; render();
+    const drafts=await fkDraftApi('list',group.id).catch(()=>null);
+  if(token!==generation)return;
+  fkDrafts=Array.isArray(drafts)?drafts:null;
+  [me,members,posts]=[profile,people,items]; render();
   }catch(err){
     if(token!==generation)return;
     [me,members,posts]=[null,[],[]]; families=[];familyId=null;familyName=undefined;
@@ -541,10 +550,12 @@ async function submit(form,input,submitter){
     if(inviteToken===token)inviteToken='';
     await reload(joined); info('Willkommen im Familienkonto.'); return;
   }
+  if(form.dataset.form==='assign-draft')return fkSubmitDraft(form,input,submitter);
   if(form.dataset.form==='new'){
     const title=String(input.get('title')).trim(); if(!title)throw Error('Gib einen Zweck für den Posten ein.');
     const person=input.get('person'), paying=input.get('side')==='pay', cadence=input.get('cadence');
     const payer=paying?me.id:person, recipient=paying?person:me.id, amount=cents(input.get('amount')), due=input.get('due'), count=cadence==='once'?1:Number(input.get('count'));
+    if(!person)return fkSaveDraft(form,{title,side:paying?'pay':'get',amount,due,cadence,instances:count});
     if(demo){for(let i=0;i<count;i++) demoPosts.push({id:uid(),title,payer,recipient,amount,due:dueOn(due,i,cadence),created_by:me.id,cancelled:false,series_id:count>1?form.dataset.request:null,fk_payments:[]});}
     else await rpc('fk_group_create_post',{family_arg:familyId,req:form.dataset.request,title_arg:title,payer_arg:payer,recipient_arg:recipient,amount_arg:amount,due_arg:due,cadence_arg:cadence,count_arg:count});
     filter='all'; modal.close(); await reload(); info(count===1?'Posten gespeichert.':`${count} Termine gespeichert.`); return;
@@ -591,6 +602,7 @@ document.addEventListener('click',async e=>{
   }
   if(action==='filter'){filter=id;render();root.querySelector(`[data-do="filter:${id}"]`)?.focus();return;}
   if(action==='new')return openNew();
+  if(action==='draft')return fkOpenDraft(id);
   if(action==='fk-admin'){if(!modal.querySelector('[data-fk-admin]')||fkMayLeaveDialog())return fkOpenAdmin();return;}
   if(action==='fk-mail')return fkOpenMail();
   if(action==='account')return openAccount();
@@ -989,4 +1001,83 @@ function fkOpenMail(){
     } catch(error){ if(form.isConnected) form.querySelector('.form-error').textContent=error.message; }
     finally { button.disabled=false; }
   });
+}
+
+// Familienkonto: private Entwürfe
+async function fkDraftApi(command, family, id = null, data = {}) {
+  try {
+    return await familyData('fk_group_drafts', {
+      command_arg: command, family_arg: family, draft_arg: id, data_arg: data
+    });
+  } catch (error) {
+    if (error?.code === 'PGRST202') throw Error('Die SQL-Erweiterung für Entwürfe fehlt noch.');
+    throw Error(message(error));
+  }
+}
+
+function fkDraftSection() {
+  if (fkDrafts === null) return `<p class="small muted">Entwürfe konnten nicht geladen werden. ${btn('Erneut laden','reload')}</p>`;
+  if (!fkDrafts.length) return '';
+  return `<section class="section" aria-labelledby="fk-draft-title">
+    <div class="section-head"><h2 id="fk-draft-title">Nicht zugeteilt</h2></div>
+    <div class="list">${fkDrafts.map(d => `<button type="button" class="entry" data-do="draft:${esc(d.id)}">
+      <span class="dot" aria-hidden="true">${d.side==='pay'?'↗':'↙'}</span>
+      <span class="meta"><strong>${esc(d.title)}</strong><span class="small muted">${shortDay(d.due)}${d.instances>1?` · ${d.instances} Termine`:''}</span></span>
+      <span class="amount"><strong>${money(d.amount)}</strong><span class="status small">Entwurf</span></span>
+    </button>`).join('')}</div>
+  </section>`;
+}
+
+function fkOpenDraft(id) {
+  const d = fkDrafts?.find(d => d.id===id);
+  if (!d || !me?.active) return;
+  const choices = members.filter(p => p.active && p.id!==me.id);
+  show(d.title, `<p class="muted">${d.side==='pay'?'Ich zahle':'Ich bekomme'} · ${money(d.amount)} · ${fullDay(d.due)}${d.instances>1?` · ${d.instances} Termine` : ''}</p>
+    <form class="stack" data-form="assign-draft" data-id="${esc(d.id)}">
+      ${choices.length ? `<label class="field">Familienmitglied<select name="person" required>
+        <option value="">Bitte auswählen</option>${choices.map(p=>`<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')}
+      </select></label>` : '<p class="small muted">Sobald ein weiteres Familienmitglied beitritt, kannst du den Entwurf zuteilen.</p>'}
+      <p class="form-error" role="alert"></p>
+      ${choices.length?'<button class="button primary" type="submit" value="assign">Zuteilen</button>':''}
+      <button class="button subtle danger" type="submit" value="discard" formnovalidate>Entwurf löschen</button>
+    </form>`);
+}
+
+async function fkSaveDraft(form, draft) {
+  if (demo) {
+    demoDrafts.push({...draft,id:form.dataset.request,owner:me.id});
+  } else {
+    await fkDraftApi('save',familyId,form.dataset.request,draft);
+  }
+  modal.close();
+  await reload();
+  info('Privater Entwurf gespeichert.');
+}
+
+async function fkSubmitDraft(form, input, submitter) {
+  if (!submitter) return;
+  const d = fkDrafts?.find(d => d.id===form.dataset.id);
+  if (!d || !me?.active) throw Error('Der Entwurf ist nicht mehr verfügbar.');
+  const discard = submitter.value==='discard';
+  const person = input.get('person');
+  if (discard) {
+    if (!window.confirm(`„${d.title}“ als Entwurf löschen?`)) return;
+  } else if (!members.some(p => p.active && p.id===person && p.id!==me.id)) {
+    throw Error('Wähle ein aktives Familienmitglied aus.');
+  }
+  if (demo) {
+    if (!discard) {
+      const payer = d.side==='pay'?me.id:person, recipient = d.side==='pay'?person:me.id;
+      for (let i=0;i<d.instances;i++) demoPosts.push(sample(uid(),d.title,payer,recipient,d.amount,0,{
+        due:dueOn(d.due,i,d.cadence),created_by:me.id,series_id:d.instances>1?d.id:null
+      }));
+    }
+    demoDrafts.splice(demoDrafts.indexOf(d),1);
+  } else {
+    await fkDraftApi(discard?'discard':'assign',familyId,d.id,discard?{}:{person});
+  }
+  if (!discard) filter='all';
+  modal.close();
+  await reload();
+  info(discard?'Entwurf gelöscht.':d.instances>1?'Termine zugeteilt.':'Posten zugeteilt.');
 }
