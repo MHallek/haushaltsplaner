@@ -100,26 +100,229 @@ modal.addEventListener('close',()=>{
   startedOnBackdrop=false;
   if(!modal.open)modal.replaceChildren();
 });
+// Familienkonto: Zahlungswerkzeuge
+let fkPerson = '';
+const fkOther = p => mine(p) ? p.recipient : p.payer;
+const fkTotal = rows => rows.reduce((sum,p) => sum + available(p), 0);
+const fkBerlinDay = () => new Intl.DateTimeFormat('sv-SE',{
+  timeZone:'Europe/Berlin',year:'numeric',month:'2-digit',day:'2-digit'
+}).format(new Date());
+const fkTools = (command, id, data) => familyData('fk_payment_tools', {
+  command_arg:command,family_arg:familyId,id_arg:id,data_arg:data
+});
+
 function render(){
   if(!me?.active) return;
-  const open=posts.filter(p=>!finished(p)).sort((a,b)=>a.due.localeCompare(b.due)||a.id.localeCompare(b.id));
-  const late=open.filter(p=>p.due<day()); const sum=items=>items.reduce((acc,p)=>acc+available(p),0);
-  const pay=open.filter(mine), get=open.filter(p=>!mine(p));
-  const tile=(items,out)=>`<div class="tile ${out?'pay':'get'}"><strong class="direction">${out?'↗ Du zahlst':'↙ Du bekommst'}</strong><strong class="sum">${money(sum(items))}</strong><span class="small muted">${items.length} ${items.length===1?'offener Posten':'offene Posten'}</span></div>`;
-  const showPosts=filter==='done'?posts.filter(finished).sort((a,b)=>b.due.localeCompare(a.due)):filter==='pay'?pay:filter==='get'?get:open;
-  const filters=[['all','Alle offen'],['pay','Ich zahle'],['get','Ich bekomme'],['done','Verlauf']];
-  root.innerHTML=shell(`<h1 class="sr-only fk-start-title">Zahlungsübersicht</h1>
+  const people = members.filter(x=>x.id!==me.id && (x.active || posts.some(p=>fkOther(p)===x.id)));
+  if(!people.some(x=>x.id===fkPerson)) fkPerson='';
+  const own = posts.filter(p=>!fkPerson || fkOther(p)===fkPerson);
+  const sorted = own.filter(p=>!finished(p)).sort((a,b)=>a.due.localeCompare(b.due)||a.id.localeCompare(b.id));
+  const waiting = sorted.filter(p=>pending(p));
+  const open = sorted.filter(p=>!pending(p));
+  const today = day(), late = open.filter(p=>p.due<today);
+  const pay = open.filter(mine), get = open.filter(p=>!mine(p));
+  const month = fkTotal(pay.filter(p=>p.due>=today && p.due.slice(0,7)===today.slice(0,7)));
+  const tile = (items,out) => `<div class="tile ${out?'pay':'get'}"><strong class="direction">${out?'↗ Du zahlst':'↙ Du bekommst'}</strong><strong class="sum">${money(fkTotal(items))}</strong><span class="small muted">${items.length} ${items.length===1?'offener Posten':'offene Posten'}</span></div>`;
+  const filters = [['all','Alle offen'],['late','Überfällig'],['soon','Nächste 30 Tage'],['pay','Ich zahle'],['get','Ich bekomme'],['done','Verlauf']];
+  const view = filter==='done' ? own.filter(finished).sort((a,b)=>b.due.localeCompare(a.due)) :
+    filter==='late' ? late : filter==='soon' ? open.filter(p=>p.due>=today && p.due<=day(29)) :
+    filter==='pay' ? pay : filter==='get' ? get : open;
+  root.innerHTML = shell(`<h1 class="sr-only">Zahlungsübersicht</h1>
+    ${people.length?`<label class="field fk-people-filter"><span class="sr-only">Nach Person filtern</span><select data-fk-person><option value="">Alle Personen</option>${people.map(x=>`<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</select></label>`:''}
     <section class="tiles" aria-label="Offene Beträge">${tile(pay,true)}${tile(get,false)}</section>
-    ${late.length?`<p class="notice small"><strong>${late.length===1?'1 Posten ist':`${late.length} Posten sind`} überfällig.</strong> · ${money(sum(late))} offen</p>`:''}
-    <section class="section" aria-labelledby="list-title"><div class="section-head"><h2 id="list-title">${filter==='done'?'Erledigt und storniert':'Fälligkeiten'}</h2>${btn('+ Posten','new','primary')}</div>
-    <div class="filters" role="group" aria-label="Posten filtern">${filters.map(([key,text])=>btn(text,`filter:${key}`,'',`aria-pressed="${filter===key}"`)).join('')}</div>
-    <div class="list">${showPosts.length?showPosts.map(card).join(''):`<p class="panel empty muted">${filter==='done'?'Hier erscheinen erledigte und stornierte Posten.':'Hier gibt es gerade keine offenen Posten.'}</p>`}</div></section>
-    ${fkDraftSection()}
-${demo?'<footer class="small muted fk-dash-footer">Beispieldaten · Änderungen gehen beim Neuladen verloren.</footer>':''}`,btn(personIcon,'account','subtle fk-icon-button','aria-label="Konto und Einstellungen" aria-haspopup="dialog"'));
+    <p class="small muted">Diesen Monat ab heute fällig: <strong>${money(month)}</strong> zu zahlen</p>
+    ${late.length?`<p class="small fk-late-count">${late.length} überfällig · ${money(fkTotal(late))} offen</p>`:''}
+    <section class="section" aria-labelledby="list-title">
+      <div class="section-head"><h2 id="list-title">${filter==='done'?'Erledigt und storniert':'Fälligkeiten'}</h2><div class="fk-tool-actions">${people.some(x=>x.active)?btn('Aufteilen','fk-split'):''}${btn('+ Posten','new','primary')}</div></div>
+      <div class="filters" role="group" aria-label="Posten filtern">${filters.map(([key,text])=>btn(text,`filter:${key}`,'',`aria-pressed="${filter===key}"`)).join('')}</div>
+      <div class="list">${view.length?view.map(card).join(''):'<p class="panel empty muted">Keine passenden Posten.</p>'}</div>
+    </section>
+    ${waiting.length && filter!=='done'?`<section class="section" aria-label="Wartet auf Bestätigung"><div class="section-head"><h2>Wartet auf Bestätigung</h2></div><div class="list">${waiting.map(card).join('')}</div></section>`:''}
+    ${fkPerson?'':fkDraftSection()}
+    ${demo?'<footer class="small muted fk-dash-footer">Beispieldaten · Änderungen gehen beim Neuladen verloren.</footer>':''}`,
+    btn(personIcon,'account','subtle fk-icon-button','aria-label="Konto und Einstellungen" aria-haspopup="dialog"'));
+  const select = root.querySelector('[data-fk-person]');
+  if(select){
+    select.value=fkPerson;
+    select.addEventListener('change', () => {
+      fkPerson=select.value;
+      render();
+      root.querySelector('[data-fk-person]')?.focus({preventScroll:true});
+    });
+  }
 }
+
+function fkDraftEditor(d, copy){
+  if(!d) return;
+  show(copy?'Entwurf duplizieren':'Entwurf bearbeiten',`<form class="stack" data-form="fk-tools-draft" data-id="${esc(d.id)}" data-copy="${copy}" data-request="${uid()}">
+    <label class="field">Richtung<select name="side"><option value="pay" ${d.side==='pay'?'selected':''}>Ich zahle</option><option value="get" ${d.side==='get'?'selected':''}>Ich bekomme</option></select></label>
+    ${fkFields(d.title,d.amount,d.due)}
+    <label class="field">Wiederholung<select name="cadence">${[['once','Einmalig'],['month','Monatlich'],['year','Jährlich']].map(([v,label])=>`<option value="${v}" ${d.cadence===v?'selected':''}>${label}</option>`).join('')}</select></label>
+    <label class="field" data-fk-count>Anzahl Termine<input name="instances" type="number" inputmode="numeric" min="2" value="${d.instances}" required></label>
+    <p class="form-error" role="alert"></p><button class="button primary">${copy?'Kopie speichern':'Speichern'}</button>
+  </form>`,{back:'fk-draft'});
+  const f=modal.querySelector('form');
+  const sync = () => {
+    const count=f.elements.instances, c=f.elements.cadence.value;
+    count.disabled=c==='once'; f.querySelector('[data-fk-count]').hidden=count.disabled;
+    count.max=c==='year'?10:24;
+    if(!count.disabled && (+count.value<2 || +count.value>+count.max)) count.value=2;
+  };
+  f.elements.cadence.addEventListener('change',sync); sync();
+}
+
+function fkFields(title='', amount=0, due=day()){
+  return `<label class="field">Wofür?<input name="title" required maxlength="80" value="${esc(title)}"></label>
+    <div class="split"><label class="field">Betrag in Euro<input name="amount" required inputmode="decimal" maxlength="10" value="${amount?amtInput(amount):''}"></label>
+    <label class="field">Fällig am<input name="due" required type="date" min="1900-01-01" max="2099-12-31" value="${esc(due)}"></label></div>`;
+}
+
+function fkSplitShares(form){
+  const total = cents(form.elements.amount.value);
+  const rows = [...form.querySelectorAll('[data-fk-share]')];
+  const chosen = rows.filter(r=>r.querySelector('input[type="checkbox"]').checked);
+  if(!chosen.length) throw Error('Wähle mindestens ein Familienmitglied aus.');
+  if(chosen.length>20) throw Error('Wähle höchstens 20 weitere Personen aus.');
+  const ids = [me.id,...chosen.map(r=>r.dataset.fkShare)].sort();
+  const result = Object.create(null);
+  if(form.elements.mode.value==='equal'){
+    if(total<ids.length) throw Error('Der Betrag ist für so viele Anteile zu klein.');
+    ids.forEach((id,i)=>{result[id]=Math.floor(total/ids.length)+(i<total%ids.length?1:0);});
+  }else{
+    const own=form.querySelector('[data-fk-own]').value.trim();
+    result[me.id]=/^0+(?:[,.]0{1,2})?$/.test(own)?0:cents(own);
+    chosen.forEach(r=>{result[r.dataset.fkShare]=cents(r.querySelector('[data-fk-amount]').value);});
+    if(Object.values(result).reduce((a,b)=>a+b,0)!==total) throw Error('Die Anteile müssen genau den Gesamtbetrag ergeben.');
+  }
+  return {total,shares:result};
+}
+
+function fkOpenSplit(){
+  const people=members.filter(p=>p.active&&p.id!==me?.id);
+  if(!people.length) return;
+  show('Ausgabe aufteilen',`<form class="stack" data-form="fk-tools-split" data-request="${uid()}">
+    <p class="small muted">Du hast bezahlt. Jede ausgewählte Person bekommt nur ihren eigenen Posten.</p>
+    ${fkFields()}
+    <label class="field">Aufteilung<select name="mode"><option value="equal">Gleich, inklusive dir</option><option value="custom">Eigene Anteile</option></select></label>
+    <label class="field" data-fk-own-row hidden>Dein Anteil<input data-fk-own inputmode="decimal" maxlength="10" value="0,00" disabled></label>
+    <fieldset class="fk-share-list"><legend>Wer macht mit?</legend>${people.map(p=>`<div data-fk-share="${esc(p.id)}"><label class="fk-share-choice"><input type="checkbox">${esc(p.name)}</label><label class="field" data-fk-custom-row hidden>Anteil in Euro<input data-fk-amount inputmode="decimal" maxlength="10" disabled></label></div>`).join('')}</fieldset>
+    <p class="muted small" data-fk-preview aria-live="polite"></p><p class="form-error" role="alert"></p><button class="button primary">Ausgabe aufteilen</button>
+  </form>`);
+  const f=modal.querySelector('form');
+  const sync=()=>{
+    const custom=f.elements.mode.value==='custom';
+    f.querySelector('[data-fk-own-row]').hidden=!custom;
+    f.querySelector('[data-fk-own]').disabled=!custom;
+    f.querySelectorAll('[data-fk-share]').forEach(r=>{
+      const visible=custom&&r.querySelector('input[type="checkbox"]').checked;
+      r.querySelector('[data-fk-custom-row]').hidden=!visible;
+      r.querySelector('[data-fk-amount]').disabled=!visible;
+    });
+    const preview=f.querySelector('[data-fk-preview]');
+    try{
+      const {shares}=fkSplitShares(f);
+      preview.textContent=Object.entries(shares).map(([id,v])=>`${id===me.id?'Du':name(id)}: ${money(v)}`).join(' · ');
+    }catch{ preview.textContent=''; }
+  };
+  f.addEventListener('input',sync); f.addEventListener('change',sync); sync();
+}
+
+function fkFuture(p, from=fkBerlinDay()){
+  return !p.series_id || p.created_by!==me?.id ? [] : posts.filter(q=>q.series_id===p.series_id &&
+    q.created_by===me.id && q.payer===p.payer && q.recipient===p.recipient &&
+    q.due>=from && !q.cancelled && q.fk_payments.length===0);
+}
+
+function fkOpenSeries(p){
+  const candidates=p?fkFuture(p).sort((a,b)=>a.due.localeCompare(b.due)):[];
+  if(!candidates.length) return;
+  show('Serienbetrag ändern',`<form class="stack" data-form="fk-tools-series" data-id="${esc(p.id)}">
+    <p class="small muted">Vergangene, stornierte und bereits gemeldete Termine bleiben unverändert.</p>
+    <label class="field">Ändern ab<input name="from" required type="date" min="${fkBerlinDay()}" max="2099-12-31" value="${candidates[0].due}"></label>
+    <label class="field">Neuer Betrag in Euro<input name="amount" required inputmode="decimal" maxlength="10" value="${amtInput(candidates[0].amount)}"></label>
+    <p class="form-error" role="alert"></p><button class="button primary">Serienbetrag speichern</button></form>`,{back:'fk-post'});
+}
+
+function fkPostTools(p){
+  const open=!finished(p)&&!pending(p);
+  const items=[open&&mine(p)?btn('Betrag kopieren',`fk-copy-amount:${p.id}`)+btn('Zweck kopieren',`fk-copy-title:${p.id}`):'',
+    open&&!mine(p)&&p.due<day()?btn('Erinnerung kopieren',`fk-copy-reminder:${p.id}`):'',
+    fkFuture(p).length?btn('Serienbetrag ändern',`fk-series:${p.id}`):''].join('');
+  return items?`<div class="fk-tool-actions">${items}</div>`:'';
+}
+
+async function fkCopyTool(action,id,button){
+  const p=posts.find(x=>x.id===id);
+  if(!p||finished(p)||pending(p)||button.disabled) return;
+  const text = action==='fk-copy-amount' ? amtInput(available(p)) : action==='fk-copy-title' ? p.title :
+    `Hi! Für „${p.title}“ sind noch ${money(available(p))} offen (fällig seit ${fullDay(p.due)}). Schau bei Gelegenheit ins Familienkonto: ${location.origin}${location.pathname}`;
+  button.disabled=true;
+  try{
+    await fkInviteDeadline(navigator.clipboard.writeText(text),2000,'FK-KOPIEREN');
+    if(modal.open&&button.isConnected){modal.querySelector('[data-fk-copy-fallback]')?.remove();fkInviteToast('Kopiert');}
+  }catch{
+    if(!modal.open||!button.isConnected) return;
+    modal.querySelector('[data-fk-copy-fallback]')?.remove();
+    const label=document.createElement('label'); label.className='field'; label.dataset.fkCopyFallback='';
+    label.textContent='Gedrückt halten und kopieren';
+    const field=document.createElement('textarea'); field.readOnly=true; field.rows=3; field.value=text;
+    label.append(field); button.parentElement.after(label);
+  }finally{button.disabled=false;}
+}
+
+async function fkOpenReminders(){
+  if(demo||!me?.active) return;
+  const actor=me.id;
+  show('Erinnerungen','<p data-fk-mail-settings role="status">Wird geladen …</p>',{back:'profile'});
+  const panel=modal.querySelector('[data-fk-mail-settings]');
+  try{
+    const enabled=await familyData('fk_weekly_opt');
+    if(!panel.isConnected||!modal.open||me?.id!==actor) return;
+    show('Erinnerungen',`<form class="stack" data-form="fk-tools-weekly"><p class="small muted">Freitags eine Mail, wenn eigene Posten überfällig sind oder in den nächsten sieben Tagen anstehen. Keine Namen, Beträge oder Zahlungszwecke in der Mail.</p>
+      <label class="field">Wochenmail<select name="enabled"><option value="no" ${enabled?'':'selected'}>Aus</option><option value="yes" ${enabled?'selected':''}>An</option></select></label>
+      <p class="form-error" role="alert"></p><button class="button primary">Speichern</button></form>`,{back:'profile'});
+  }catch{if(panel.isConnected) panel.textContent='Erinnerungen konnten nicht geladen werden.';}
+}
+
+async function fkSubmitTool(form,input){
+  const mode=form.dataset.form, id=form.dataset.id, request=form.dataset.request;
+  const finish=async text=>{modal.close();await reload();info(text);};
+  if(mode==='fk-tools-weekly'){
+    await familyData('fk_weekly_opt',{on_arg:input.get('enabled')==='yes'});
+    modal.close(); info('Erinnerungen gespeichert.'); return;
+  }
+  if(mode==='fk-tools-series'){
+    const p=posts.find(x=>x.id===id), from=input.get('from'), amount=cents(input.get('amount'));
+    const rows=p?fkFuture(p,from).filter(q=>q.amount!==amount):[];
+    if(!rows.length) throw Error('Keine änderbaren Termine mit anderem Betrag ab diesem Datum.');
+    if(!window.confirm(`${rows.length} Serientermine ab ${fullDay(from)} auf ${money(amount)} ändern?`)) return;
+    const n=demo?(rows.forEach(q=>q.amount=amount),rows.length):await fkTools('series',id,{from,amount});
+    return finish(`${n} Serientermine geändert.`);
+  }
+  const title=String(input.get('title')??'').trim(), due=input.get('due');
+  if(!title || /[\u0000-\u001f\u007f]/.test(title)) throw Error('Gib einen gültigen Zweck ein.');
+  if(mode==='fk-tools-split'){
+    const {total,shares}=fkSplitShares(form);
+    if(demo){
+      for(const [payer,amount] of Object.entries(shares)) if(payer!==me.id)
+        demoPosts.push(sample(uid(),title,payer,me.id,amount,0,{due,created_by:me.id}));
+    }else await fkTools('split',request,{title,due,total,shares});
+    filter='all'; fkPerson=''; return finish('Ausgabe aufgeteilt.');
+  }
+  const d=fkDrafts?.find(x=>x.id===id);
+  if(!d) throw Error('Der Entwurf ist nicht mehr verfügbar.');
+  const cadence=input.get('cadence');
+  const draft={title,due,amount:cents(input.get('amount')),side:input.get('side'),cadence,
+    instances:cadence==='once'?1:Number(input.get('instances'))};
+  if(form.dataset.copy==='true') return fkSaveDraft(form,draft);
+  if(demo) Object.assign(d,draft);
+  else await fkTools('draft-edit',id,{...draft,revision:d.revision});
+  return finish('Entwurf gespeichert.');
+}
+
 function card(p){
-  const overdue=p.due<day()&&!finished(p);
-  const state=p.cancelled?'Storniert':finished(p)?'Erledigt':pending(p)?'Gemeldet':overdue?'Überfällig':p.due===day()?'Heute fällig':'Offen';
+  const overdue=p.due<day()&&!finished(p)&&!pending(p);
+  const state=p.cancelled?'Storniert':finished(p)?'Erledigt':pending(p)?'Bestätigung offen':overdue?'Überfällig':p.due===day()?'Heute fällig':'Offen';
   return `<button type="button" class="entry" data-do="detail:${esc(p.id)}"><span class="dot ${mine(p)?'':'in'}" aria-hidden="true">${mine(p)?'↗':'↙'}</span><span class="meta"><strong>${esc(p.title)}</strong><span class="small muted">${esc(direction(p))} · ${shortDay(p.due)}</span></span><span class="amount"><strong>${money(finished(p)?p.amount:available(p))}</strong><span class="status small ${overdue?'late':finished(p)&&!p.cancelled?'done':''}">${state}${overdue&&pending(p)?'<span class="sr-only">, überfällig</span>':''}</span></span></button>`;
 }
 function openNew(){
@@ -146,7 +349,7 @@ function openDetail(p){
   const request=pending(p);
   let action='';
   if(request&&!p.cancelled){
-    action=`<p class="notice neutral small">${money(request.amount)} als gezahlt gemeldet. Der Betrag bleibt bis zur Bestätigung offen.</p>`;
+    action=`<p class="notice neutral small">${money(request.amount)} als gezahlt gemeldet. Warte auf die Bestätigung, bevor du erneut etwas meldest.</p>`;
     if(!mine(p)) action+=`<form class="stack" data-form="decide" data-id="${esc(p.id)}" data-payment="${esc(request.id)}"><p class="form-error" role="alert"></p><div class="split"><button class="button danger" type="submit" name="choice" value="no">Nicht erhalten</button><button class="button primary" type="submit" name="choice" value="yes">Eingang bestätigen</button></div></form>`;
   }else if(mine(p)&&!finished(p)){
     action=`<form class="stack" data-form="report" data-id="${esc(p.id)}" data-request="${uid()}"><label class="field">Überwiesener Betrag in Euro<input required name="amount" inputmode="decimal" maxlength="10" value="${amtInput(available(p))}"></label><p class="form-error" role="alert"></p><button class="button primary" type="submit">Zahlung melden</button></form><p class="muted small">Erst melden, wenn du das Geld tatsächlich überwiesen hast.</p>`;
@@ -154,7 +357,7 @@ function openDetail(p){
   if(p.created_by===me.id&&!p.cancelled&&!p.fk_payments.some(x=>x.status!=='rejected')) action+=btn('Posten stornieren',`cancel:${esc(p.id)}`,'subtle danger');
   const log=p.fk_payments.filter(x=>x.status!=='pending').map(x=>`<div class="person small"><span>${x.status==='confirmed'?'Eingang bestätigt':'Nicht erhalten'}</span><strong>${money(x.amount)}</strong></div>`).join('');
   show(p.title,`<p class="muted">${esc(direction(p))} · Fällig am ${fullDay(p.due)}${p.series_id?' · Serientermin':''}</p>
-    <div class="panel"><p class="small muted">${p.cancelled?'Storniert':'Offener Rest'}</p><strong class="sum">${money(p.cancelled?p.amount:available(p))}</strong><p class="small muted">${money(p.amount)} ursprünglich</p></div>${action}${log?`<hr class="rule"><div><h2>Zahlungsverlauf</h2>${log}</div>`:''}`);
+    <div class="panel"><p class="small muted">${p.cancelled?'Storniert':'Offener Rest'}</p><strong class="sum">${money(p.cancelled?p.amount:available(p))}</strong><p class="small muted">${money(p.amount)} ursprünglich</p></div>${action}${fkPostTools(p)}${log?`<hr class="rule"><div><h2>Zahlungsverlauf</h2>${log}</div>`:''}`);
 }
 const linkIcon = svg('<path d="M10 13a4 4 0 0 0 6 .4l4-4a4 4 0 0 0-5.7-5.7l-2 2m1.7 5.3a4 4 0 0 0-6-.4l-4 4a4 4 0 0 0 5.7 5.7l2-2"/>');
 const chevron = svg('<path d="m9 6 6 6-6 6"/>');
@@ -188,7 +391,7 @@ function openCreateFamily(){
 }
 function openProfile(){
   if(!me?.active)return;
-  show('Kontoeinstellungen',`<div class="fk-account-actions">${settingsRow('Anzeigename',me.name,'profile-name')}${demo?'':`${settingsRow('E-Mail-Adresse',accountEmail,'profile-email')}${settingsRow('Passwort','','profile-password')}`}</div>`,{back:'account'});
+  show('Kontoeinstellungen',`<div class="fk-account-actions">${settingsRow('Anzeigename',me.name,'profile-name')}${demo?'':`${settingsRow('E-Mail-Adresse',accountEmail,'profile-email')}${settingsRow('Passwort','','profile-password')}${settingsRow('Erinnerungen','','fk-reminders')}`}</div>`,{back:'account'});
   if(!demo){
     const address=modal.querySelector('[data-do="profile-email"] .small'), actor=me.id;
     if(address)client.auth.getUser().then(({data})=>{
@@ -368,7 +571,7 @@ function showInvitation(session){
     </section>`);
 }
 function login(nextMessage=''){
-  me=null; posts=[]; members=[]; fkDrafts=[];
+  me=null; posts=[]; members=[]; fkDrafts=[]; fkPerson='';
   root.innerHTML=shell(`<section class="panel login stack"><p class="label">Privater Familienbereich</p><h1>${inviteToken?(email?'E-Mail bestätigen':'Konto einrichten'):'Anmelden'}</h1><p class="muted">${email?'Gib den Code aus deiner E-Mail ein. Schau auch im Spamordner nach.':inviteToken?(fkShareTokenPattern.test(inviteToken)?'Gib deine E-Mail-Adresse ein. Wir schicken dir einen Einmalcode. Hast du schon ein Konto, verwende dieselbe Adresse.':'Melde dich mit der E-Mail-Adresse an, für die du eingeladen wurdest.'):'Melde dich mit der E-Mail-Adresse an, die für dich eingerichtet wurde.'}</p>
     ${nextMessage?`<p class="notice neutral small">${esc(nextMessage)}</p>`:''}
     ${email?`<form class="stack" data-form="verify"><label class="field">Einmalcode für ${esc(email)}<input required name="code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6,10}" minlength="6" maxlength="10"></label><p class="form-error" role="alert"></p><button class="button primary" type="submit">${inviteToken?'Code bestätigen':'Anmelden'}</button><div class="split">${btn('Code erneut anfordern','resend')}${btn('Adresse ändern','email')}</div></form>`:`<form class="stack" data-form="email"><label class="field">E-Mail-Adresse<input required name="email" type="email" autocomplete="email" maxlength="254" placeholder="name@beispiel.de"></label><p class="form-error" role="alert"></p><button class="button primary" type="submit">Einmalcode anfordern</button>${!inviteToken?btn('Mit Passwort anmelden','password-login'):''}</form>`}</section>`);
@@ -397,7 +600,7 @@ async function load(session,preferredFamily){
   accountEmail=session.user.email||'';
   const switching=!!preferredFamily&&preferredFamily!==familyId;
   if(me?.id!==actor||switching){
-    me=null;members=[];posts=[];families=[];familyName=undefined;familyId=null;filter='all';
+    me=null;members=[];posts=[];families=[];familyName=undefined;familyId=null;filter='all';fkPerson='';
     if(modal.open)modal.close();
     root.innerHTML=shell('<p class="panel muted" role="status">Deine Familie wird geladen …</p>');
   }
@@ -550,6 +753,7 @@ async function submit(form,input,submitter){
     if(inviteToken===token)inviteToken='';
     await reload(joined); info('Willkommen im Familienkonto.'); return;
   }
+  if(form.dataset.form.startsWith('fk-tools-'))return fkSubmitTool(form,input);
   if(form.dataset.form==='assign-draft')return fkSubmitDraft(form,input,submitter);
   if(form.dataset.form==='new'){
     const title=String(input.get('title')).trim(); if(!title)throw Error('Gib einen Zweck für den Posten ein.');
@@ -589,10 +793,15 @@ document.addEventListener('click',async e=>{
     if(action==='fk-back' && me?.active){
       if(id==='account') return openAccount();
       if(id==='families') return openFamilies();
+      if(id==='fk-draft')return fkOpenDraft(modal.querySelector('form')?.dataset.id);
+      if(id==='fk-post'){
+        const p=posts.find(x=>x.id===modal.querySelector('form')?.dataset.id);
+        if(p)return openDetail(p);
+      }
       if(id==='profile') return openProfile();
     }
     if(modal.open) modal.close();
-    if(action==='fk-home' && me?.active){
+    if(action==='fk-home' && me?.active){ fkPerson='';
       filter='all';
       render();
       window.scrollTo(0,0);
@@ -603,6 +812,18 @@ document.addEventListener('click',async e=>{
   if(action==='filter'){filter=id;render();root.querySelector(`[data-do="filter:${id}"]`)?.focus();return;}
   if(action==='new')return openNew();
   if(action==='draft')return fkOpenDraft(id);
+  if(action==='fk-split')return fkOpenSplit();
+  if(action==='fk-reminders')return fkOpenReminders();
+  if(action==='fk-edit-draft'||action==='fk-copy-draft'){
+    if(fkMayLeaveDialog())return fkDraftEditor(fkDrafts?.find(d=>d.id===id),action==='fk-copy-draft');
+    return;
+  }
+  if(action==='fk-series'){
+    if(fkMayLeaveDialog())return fkOpenSeries(posts.find(p=>p.id===id));
+    return;
+  }
+  if(['fk-copy-amount','fk-copy-title','fk-copy-reminder'].includes(action))
+    return fkCopyTool(action,id,button);
   if(action==='fk-admin'){if(!modal.querySelector('[data-fk-admin]')||fkMayLeaveDialog())return fkOpenAdmin();return;}
   if(action==='fk-mail')return fkOpenMail();
   if(action==='account')return openAccount();
@@ -1039,6 +1260,7 @@ function fkOpenDraft(id) {
       </select></label>` : '<p class="small muted">Sobald ein weiteres Familienmitglied beitritt, kannst du den Entwurf zuteilen.</p>'}
       <p class="form-error" role="alert"></p>
       ${choices.length?'<button class="button primary" type="submit" value="assign">Zuteilen</button>':''}
+      <div class="fk-tool-actions">${btn('Bearbeiten',`fk-edit-draft:${d.id}`)}${btn('Duplizieren',`fk-copy-draft:${d.id}`)}</div>
       <button class="button subtle danger" type="submit" value="discard" formnovalidate>Entwurf löschen</button>
     </form>`);
 }
@@ -1074,7 +1296,7 @@ async function fkSubmitDraft(form, input, submitter) {
     }
     demoDrafts.splice(demoDrafts.indexOf(d),1);
   } else {
-    await fkDraftApi(discard?'discard':'assign',familyId,d.id,discard?{}:{person});
+    await fkTools(discard?'draft-discard':'draft-assign',d.id,{revision:d.revision,person});
   }
   if (!discard) filter='all';
   modal.close();
