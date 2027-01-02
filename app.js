@@ -113,6 +113,32 @@ const fkTools = (command, id, data) => familyData('fk_payment_tools', {
 });
 
 // Familienkonto: kompakte Zahlungsansicht
+// Familienkonto: kompakte Zahlungsicons
+function fkActionIcon(kind, action, label){
+  const paths = {
+    pay:'<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3 10h18m-14 5h3"/>',
+    check:'<path d="m5 12 4 4L19 6"/>',
+    cancel:'<circle cx="12" cy="12" r="9"/><path d="m8 8 8 8"/>'
+  };
+  return btn(svg(paths[kind]), action, 'subtle fk-icon-button fk-action-' + kind,
+    'aria-label="' + esc(label) + '" title="' + esc(label) + '"' +
+    (kind === 'cancel' ? '' : ' aria-haspopup="dialog"'));
+}
+
+function fkDueBalance(recipient, rows){
+  const today = day();
+  const owed = fkTotal(rows.filter(p => p.due <= today));
+  const credit = fkTotal(posts.filter(p => p.payer === recipient && p.recipient === me.id &&
+    p.due <= today && !finished(p) && !pending(p) && available(p) > 0));
+  if(!owed || !credit) return '';
+  const net = owed - credit;
+  const result = net > 0 ? 'Du würdest ' + money(net) + ' zahlen.' :
+    net < 0 ? 'Du würdest ' + money(-net) + ' bekommen.' : 'Es wäre keine Überweisung nötig.';
+  return '<p class="small muted fk-balance-preview"><strong>Saldo-Vorschau für fällige Posten</strong><br>' +
+    esc(money(owed) + ' zu zahlen · ' + money(credit) + ' zu bekommen. ' + result) +
+    '<br>Nicht verrechnet. Die GiroCodes unten gelten weiterhin je Posten.</p>';
+}
+
 function fkPayableTo(recipient) {
     if (!me?.active || !members.some(m => m.id === recipient && m.active && m.id !== me.id)) return [];
     return posts
@@ -139,7 +165,7 @@ function render() {
     const payable = !demo && selected ? fkPayableTo(selected) : [];
 
     const tile = (rows, out) => `<div class="tile ${out?'pay':'get'}">
-      <strong class="direction">${out?'↗ Du zahlst':'↙ Du bekommst'}</strong>
+      <div class="fk-tile-heading"><strong class="direction">${out?'↗ Du zahlst':'↙ Du bekommst'}</strong>${out && payable.length ? fkActionIcon('pay', `fk-person-pay:${esc(selected)}`, 'Zahlungen öffnen') : ''}</div>
       <strong class="sum">${money(fkTotal(rows))}</strong>
       <span class="small muted">${rows.length} ${rows.length===1?'offener Posten':'offene Posten'}</span>
     </div>`;
@@ -161,9 +187,6 @@ function render() {
 
     root.innerHTML = shell(`<h1 class="sr-only">Zahlungsübersicht</h1>
       <section class="tiles" aria-label="Offene Beträge">${tile(pay,true)}${tile(get,false)}</section>
-      ${payable.length ? `<div class="fk-pay-strip">${
-        btn(`Jetzt zahlen · ${money(fkTotal(payable))}`, `fk-person-pay:${esc(selected)}`, 'primary', 'aria-haspopup="dialog"')
-      }</div>` : ''}
       ${late.length ? `<p class="small fk-late-count">${late.length} überfällig · ${money(fkTotal(late))} offen</p>` : ''}
       <section class="section" aria-label="${filter==='done'?'Erledigt und storniert':'Zahlungsposten'}">
         <div class="fk-post-toolbar">
@@ -206,7 +229,8 @@ function fkOpenPersonPay(recipient, fromBack = false) {
     if (demo) return;
     const rows = fkPayableTo(recipient), today = day();
     if (!rows.length) return;
-    if (!fromBack && rows.length === 1 && rows[0].due <= today) {
+    const balance = fkDueBalance(recipient, rows);
+    if (!balance && !fromBack && rows.length === 1 && rows[0].due <= today) {
       return fkOpenBankPayment(rows[0].id);
     }
 
@@ -221,6 +245,7 @@ function fkOpenPersonPay(recipient, fromBack = false) {
     show(`An ${name(recipient)} zahlen`, `<div class="panel fk-payment-summary">
       <span class="small muted">Insgesamt offen</span><strong class="sum">${money(fkTotal(rows))}</strong>
     </div>
+    ${balance}
     ${list(rows.filter(p => p.due <= today), 'Jetzt fällig')}
     ${list(rows.filter(p => p.due > today), 'Später fällig')}
     <p class="small muted">Wähle einen Posten für den GiroCode.</p>`);
@@ -273,7 +298,7 @@ function fkSplitShares(form){
 
 function fkOpenSplit(){
   const people=members.filter(p=>p.active&&p.id!==me?.id);
-  if(!people.length) return;
+  if(people.length < 2) return;
   show('Ausgabe aufteilen',`<form class="stack" data-form="fk-tools-split" data-request="${uid()}">
     <p class="small muted">Du hast bezahlt. Jede ausgewählte Person bekommt nur ihren eigenen Posten.</p>
     ${fkFields()}
@@ -432,9 +457,12 @@ function openDetail(p) {
     const amount = done ? p.amount : rest;
     const who = outgoing ? `An ${name(p.recipient)}` : `Von ${name(p.payer)}`;
 
-    const options = fkPostTools(p) +
-      (p.created_by === me.id && !p.cancelled && !p.fk_payments.some(x => x.status !== 'rejected')
-        ? btn('Posten stornieren', `cancel:${esc(p.id)}`, 'subtle danger') : '');
+    const options = fkPostTools(p);
+    const reportIcon = outgoing && !done && !report
+      ? fkActionIcon('check', `fk-open-report:${esc(p.id)}`, 'Schon überwiesen?') : '';
+    const cancelPost = p.created_by === me.id && !done &&
+      !p.fk_payments.some(x => x.status !== 'rejected')
+      ? fkActionIcon('cancel', `cancel:${esc(p.id)}`, 'Posten stornieren') : '';
     const log = p.fk_payments.filter(x => x.status !== 'pending').map(x => `<div class="person small">
       <span>${x.status==='confirmed'?'Eingang bestätigt':'Nicht erhalten'}</span><strong>${money(x.amount)}</strong>
     </div>`).join('');
@@ -448,14 +476,13 @@ function openDetail(p) {
         <button class="button primary" type="submit" name="choice" value="yes">Eingang bestätigen</button></div>
       </form>`;
     } else if (outgoing && !done) {
-      actions = `<div class="fk-payment-actions">${fkPrimaryBankAction(p)}
-        ${btn('Schon überwiesen?', `fk-open-report:${esc(p.id)}`, 'subtle', 'aria-haspopup="dialog"')}
-      </div>`;
+      const payButton = fkPrimaryBankAction(p);
+    actions = payButton ? `<div class="fk-payment-actions">${payButton}</div>` : '';
     }
 
     show(p.title, `<p class="small muted">${esc(who)} · Fällig am ${fullDay(p.due)}${p.series_id?' · Serientermin':''}</p>
       <div class="panel fk-payment-summary">
-        <div class="fk-payment-amount"><strong class="sum">${money(amount)}</strong><span class="small fk-payment-state">${state}</span></div>
+        <div class="fk-payment-amount"><strong class="sum">${money(amount)}</strong><span class="small fk-payment-state">${state}</span>${reportIcon || cancelPost ? `<span class="fk-payment-icons">${reportIcon}${cancelPost}</span>` : ''}</div>
         ${!done && rest!==p.amount ? `<span class="small muted">Ursprünglich ${money(p.amount)}</span>` : ''}
       </div>
       ${actions}
@@ -1537,7 +1564,7 @@ async function fkSubmitDraft(form, input, submitter) {
 // Familienkonto: Posten-Dokumente mit Bildkompression
 function fkNewMenu(){
   if(!me?.active) return;
-  if(!members.some(p=>p.active && p.id!==me.id)) return openNew();
+  if(members.filter(p => p.active && p.id !== me.id).length < 2) return openNew();
   show('Posten anlegen', `<div class="fk-account-actions">
     ${settingsRow('Einzelposten','Jetzt oder später zuteilen','new')}
     ${settingsRow('Ausgabe aufteilen','Anteile für mehrere Personen','fk-split')}
