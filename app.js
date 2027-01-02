@@ -56,10 +56,10 @@ function message(error){
   if(error?.code==='P0001') return error.message;
   return 'Das hat nicht geklappt. Prüfe deine Verbindung oder lade die Übersicht neu.';
 }
-function show(title,body,{variant='',leading='',headerActions='',back='close'}={}) {
+function show(title,body,{variant='',leading='',headerActions='',afterBack='',back='close'}={}) {
   modal.dataset.view=variant;
   modal.setAttribute('aria-labelledby','dialog-title');
-  modal.innerHTML=`<div class="stack"><div class="dialog-header">${leading||`<h2 id="dialog-title" tabindex="-1">${esc(title)}</h2>`}<div class="fk-dialog-actions">${headerActions}${btn(svg('<path d="M19 12H5m7-7-7 7 7 7"/>'),'fk-back:'+back,'subtle fk-icon-button','aria-label="Zurück" title="Zurück"')}${btn(closeIcon,'close','subtle fk-icon-button','aria-label="Schließen"')}</div></div>${body}</div>`;
+  modal.innerHTML=`<div class="stack"><div class="dialog-header">${leading||`<h2 id="dialog-title" tabindex="-1">${esc(title)}</h2>`}<div class="fk-dialog-actions">${headerActions}${btn(svg('<path d="M19 12H5m7-7-7 7 7 7"/>'),'fk-back:'+back,'subtle fk-icon-button','aria-label="Zurück" title="Zurück"')}${afterBack}${btn(closeIcon,'close','subtle fk-icon-button','aria-label="Schließen"')}</div></div>${body}</div>`;
   modal.scrollTop=0;
   if(!modal.open) modal.showModal();
   else modal.querySelector('#dialog-title')?.focus();
@@ -79,7 +79,7 @@ function fkMayLeaveDialog(){
     }
     return el.value !== el.defaultValue;
   });
-  return !dirty || window.confirm('Ungespeicherte Eingaben verwerfen?');
+  return !(dirty || modal.querySelector('form[data-fk-file-selected]')) || window.confirm('Ungespeicherte Eingaben verwerfen?');
 }
 
 function outsideDialog(e){
@@ -335,8 +335,9 @@ function openNew(back='close'){
     <div class="split"><label class="field">Betrag in Euro<input required name="amount" inputmode="decimal" maxlength="10" placeholder="0,00"></label><label class="field">Fällig am<input required name="due" type="date" value="${day()}" min="1900-01-01" max="2099-12-31"></label></div>
     <label class="field">Wiederholung<select name="cadence"><option value="once">Einmalig</option><option value="month">Monatlich</option><option value="year">Jährlich</option></select></label>
     <div id="series-fields" hidden><label class="field">Anzahl inklusive erstem Termin<input name="count" inputmode="numeric" type="number" disabled></label><p class="small muted">Alle Termine werden gleich angelegt. Fehlt der Kalendertag, gilt der letzte Tag des Monats.</p></div>
-    <p class="form-error" role="alert"></p><button class="button primary" type="submit" data-fk-post-save>Als Entwurf speichern</button></form>`,{back});
+    <p class="form-error" role="alert"></p><button class="button primary" type="submit" data-fk-post-save>Als Entwurf speichern</button></form>`,{back,afterBack:fkDocHeaderIcon()});
   const form=modal.querySelector('form'); form.dataset.request=uid();
+  fkBindNewFile(form);
   form.elements.person.addEventListener('change', () => {
     form.querySelector('[data-fk-post-save]').textContent =
       form.elements.person.value ? 'Posten speichern' : 'Als Entwurf speichern';
@@ -358,8 +359,8 @@ function openDetail(p){
   if(p.created_by===me.id&&!p.cancelled&&!p.fk_payments.some(x=>x.status!=='rejected')) action+=btn('Posten stornieren',`cancel:${esc(p.id)}`,'subtle danger');
   const log=p.fk_payments.filter(x=>x.status!=='pending').map(x=>`<div class="person small"><span>${x.status==='confirmed'?'Eingang bestätigt':'Nicht erhalten'}</span><strong>${money(x.amount)}</strong></div>`).join('');
   show(p.title,`<p class="muted">${esc(direction(p))} · Fällig am ${fullDay(p.due)}${p.series_id?' · Serientermin':''}</p>
-    <div class="panel"><p class="small muted">${p.cancelled?'Storniert':'Offener Rest'}</p><strong class="sum">${money(p.cancelled?p.amount:available(p))}</strong><p class="small muted">${money(p.amount)} ursprünglich</p></div>${action}${fkPostTools(p)}${fkDocsMarkup()}${log?`<hr class="rule"><div><h2>Zahlungsverlauf</h2>${log}</div>`:''}`);
-  if(!demo) void fkLoadDocs(p, modal.querySelector('[data-fk-docs]'));
+    <div class="panel"><p class="small muted">${p.cancelled?'Storniert':'Offener Rest'}</p><strong class="sum">${money(p.cancelled?p.amount:available(p))}</strong><p class="small muted">${money(p.amount)} ursprünglich</p></div>${action}${fkPostTools(p)}${log?`<hr class="rule"><div><h2>Zahlungsverlauf</h2>${log}</div>`:''}`,{afterBack:fkDocHeaderIcon()});
+  fkBindSavedFiles(p);
 }
 const linkIcon = svg('<path d="M10 13a4 4 0 0 0 6 .4l4-4a4 4 0 0 0-5.7-5.7l-2 2m1.7 5.3a4 4 0 0 0-6-.4l-4 4a4 4 0 0 0 5.7 5.7l2-2"/>');
 const chevron = svg('<path d="m9 6 6 6-6 6"/>');
@@ -761,10 +762,26 @@ async function submit(form,input,submitter){
     const title=String(input.get('title')).trim(); if(!title)throw Error('Gib einen Zweck für den Posten ein.');
     const person=input.get('person'), paying=input.get('side')==='pay', cadence=input.get('cadence');
     const payer=paying?me.id:person, recipient=paying?person:me.id, amount=cents(input.get('amount')), due=input.get('due'), count=cadence==='once'?1:Number(input.get('count'));
+    const attachment=fkNewFiles.get(form);
+    if(!person && attachment)
+      throw Error('Wähle zum Anhängen ein Familienmitglied oder entferne die Auswahl über das Upload-Icon.');
     if(!person)return fkSaveDraft(form,{title,side:paying?'pay':'get',amount,due,cadence,instances:count});
+    const uploadContext={actor:me.id,group:familyId,request:form.dataset.request};
+    const content=attachment ? await fkPrepareDocument(attachment) : null;
+    if(me?.id!==uploadContext.actor || familyId!==uploadContext.group)
+      throw Error('Das Konto oder die Familie wurde gewechselt.');
     if(demo){for(let i=0;i<count;i++) demoPosts.push({id:uid(),title,payer,recipient,amount,due:dueOn(due,i,cadence),created_by:me.id,cancelled:false,series_id:count>1?form.dataset.request:null,fk_payments:[]});}
     else await rpc('fk_group_create_post',{family_arg:familyId,req:form.dataset.request,title_arg:title,payer_arg:payer,recipient_arg:recipient,amount_arg:amount,due_arg:due,cadence_arg:cadence,count_arg:count});
-    filter='all'; modal.close(); await reload(); info(count===1?'Posten gespeichert.':`${count} Termine gespeichert.`); return;
+    let uploaded=true;
+    if(content){
+      try { await fkUploadNewFile(uploadContext,content); }
+      catch { uploaded=false; }
+    }
+    filter='all'; modal.close(); await reload();
+    info(!uploaded ? 'Posten gespeichert. Upload nicht bestätigt. Prüfe den Anhang im Posten.' :
+      count===1 ? (content?'Posten mit Anhang gespeichert.':'Posten gespeichert.') :
+      (content?`${count} Termine gespeichert. Anhang am ersten Termin.`:`${count} Termine gespeichert.`));
+    return;
   }
   const post=posts.find(p=>p.id===form.dataset.id); if(!post)throw Error('Der Posten ist nicht verfügbar.');
   if(form.dataset.form==='report'){
@@ -1403,7 +1420,6 @@ async function fkPrepareDocument(file){
 
 function fkDocsMarkup(){
   return demo?'':`<section class="stack" data-fk-docs aria-label="Dokumente">
-    <h2>Dokumente</h2>
     <div class="stack" data-fk-doc-list></div>
     <p class="small muted" data-fk-doc-status role="status">Wird geladen …</p>
   </section>`;
@@ -1489,7 +1505,7 @@ async function fkLoadDocs(post, panel, note=''){
 
   if(rows.some(row=>row.name===actor)) return;
 
-  const picker=document.createElement('input');
+  const picker=document.createElement('input'); picker.dataset.fkSavedDocPicker='';
   picker.type='file';
   picker.accept='.pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png';
   picker.hidden=true;
@@ -1529,4 +1545,98 @@ async function fkLoadDocs(post, panel, note=''){
     } finally { add.disabled=false; }
   });
   list.append(add,picker);
+}
+
+// Familienkonto: Upload im Dialogkopf
+const fkNewFiles=new WeakMap();
+
+function fkDocUploadGlyph(){
+  return svg('<path d="M12 16V4m-5 5 5-5 5 5M4 16v4h16v-4"/>');
+}
+
+function fkDocHeaderIcon(){
+  return demo?'':`<button type="button" class="button subtle fk-icon-button" data-fk-doc-icon
+    aria-label="Dokument hochladen" title="Dokument hochladen">${fkDocUploadGlyph()}</button>`;
+}
+
+function fkBindNewFile(form){
+  const button=modal.querySelector('[data-fk-doc-icon]');
+  if(!button || !form) return;
+  const picker=document.createElement('input');
+  picker.type='file'; picker.hidden=true;
+  picker.accept='.pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png';
+  form.before(picker);
+
+  button.addEventListener('click',()=>{
+    if(fetching || replacingPage) return;
+    if(fkNewFiles.has(form)){
+      if(!window.confirm('Ausgewähltes Dokument entfernen?')) return;
+      fkNewFiles.delete(form);
+      delete form.dataset.fkFileSelected;
+      button.innerHTML=fkDocUploadGlyph();
+      button.title='Dokument hochladen';
+      button.setAttribute('aria-label',button.title);
+      return;
+    }
+    picker.click();
+  });
+  picker.addEventListener('change',()=>{
+    const file=picker.files[0];
+    picker.value='';
+    if(!file || !form.isConnected || !modal.open) return;
+    fkNewFiles.set(form,file);
+    form.dataset.fkFileSelected='';
+    button.innerHTML=svg('<path d="m5 12 4 4L19 6"/>');
+    button.title='Dokument ausgewählt – Auswahl entfernen';
+    button.setAttribute('aria-label',button.title);
+    fkInviteToast('Dokument ausgewählt');
+  });
+}
+
+function fkBindSavedFiles(post){
+  const button=modal.querySelector('[data-fk-doc-icon]');
+  if(!button) return;
+
+  modal.querySelector('.dialog-header').insertAdjacentHTML('afterend',fkDocsMarkup());
+  const panel=modal.querySelector('[data-fk-docs]');
+  panel.style.display='none';
+  button.title='Dokumente';
+  button.setAttribute('aria-label','Dokumente');
+  button.setAttribute('aria-expanded','false');
+  const toggle=showPanel=>{
+    panel.style.display=showPanel?'':'none';
+    button.setAttribute('aria-expanded',String(showPanel));
+  };
+
+  let ready=false;
+  button.addEventListener('click',()=>{
+    if(fetching || replacingPage) return;
+    const picker=panel.querySelector('[data-fk-saved-doc-picker]');
+    const hasAttachment=!!panel.querySelector('[data-fk-doc-list] .row');
+    if(ready && picker && !hasAttachment && panel.style.display==='none'){
+      // Im ursprünglichen Tipp öffnen, damit auch mobile Browser den Picker zulassen.
+      picker.click();
+      return;
+    }
+    toggle(panel.style.display==='none');
+  });
+
+  panel.addEventListener('change',e=>{
+    if(!e.target.matches('[data-fk-saved-doc-picker]')) return;
+    // Der Upload-Handler leert den Picker synchron. Status nur bei echter Auswahl zeigen.
+    if(panel.querySelector('[data-fk-doc-list] button:disabled')) toggle(true);
+  });
+  void fkLoadDocs(post,panel).finally(()=>{ready=true;});
+}
+
+async function fkUploadNewFile({actor,group,request},content){
+  const post=await fkInviteDeadline(familyData('fk_created_post_id',{
+    family_arg:group,request_arg:request
+  }),10000,'FK-DOC-POST');
+  if(typeof post!=='string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(post) ||
+      me?.id!==actor || familyId!==group) throw Error('Posten nicht verfügbar.');
+  const {error}=await fkInviteDeadline(client.storage.from('fk-post-docs').upload(
+    `${group}/${post}/${actor}`,content,{upsert:false,contentType:content.type,cacheControl:'0'}
+  ),30000,'FK-DOC-UPLOAD');
+  if(error) throw error;
 }
