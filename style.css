@@ -138,3 +138,9 @@ body.fk-glow-ready::before {
 .button.fk-action-check { color:var(--mint); background:#8ae9c613; border-color:#35655a; }
 .button.fk-action-cancel { color:#ff858e; background:#ff858e12; border-color:#724148; }
 .fk-balance-preview { padding:10px 12px; border:1px solid var(--line); border-radius:11px; }
+
+/* Familienkonto: Kacheltitel oben ausrichten */
+.tiles .tile .fk-tile-heading {
+  align-items: flex-start;
+  min-height: 44px;
+}
