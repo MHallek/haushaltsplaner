@@ -112,49 +112,119 @@ const fkTools = (command, id, data) => familyData('fk_payment_tools', {
   command_arg:command,family_arg:familyId,id_arg:id,data_arg:data
 });
 
-function render(){
-  if(!me?.active) return;
-  const people = members.filter(x=>x.id!==me.id && (x.active || posts.some(p=>fkOther(p)===x.id)));
-  if(!people.some(x=>x.id===fkPerson)) fkPerson='';
-  const own = posts.filter(p=>!fkPerson || fkOther(p)===fkPerson);
-  const sorted = own.filter(p=>!finished(p)).sort((a,b)=>a.due.localeCompare(b.due)||a.id.localeCompare(b.id));
-  const waiting = sorted.filter(p=>pending(p));
-  const open = sorted.filter(p=>!pending(p));
-  const today = day(), late = open.filter(p=>p.due<today);
-  const pay = open.filter(mine), get = open.filter(p=>!mine(p));
-  const tile = (items,out) => `<div class="tile ${out?'pay':'get'}"><strong class="direction">${out?'↗ Du zahlst':'↙ Du bekommst'}</strong><strong class="sum">${money(fkTotal(items))}</strong><span class="small muted">${items.length} ${items.length===1?'offener Posten':'offene Posten'}</span></div>`;
-  const filters = [['all','Alle offen'],['late','Überfällig'],['soon','Nächste 30 Tage'],['pay','Ich zahle'],['get','Ich bekomme'],['done','Verlauf']];
-  const view = filter==='done' ? own.filter(finished).sort((a,b)=>b.due.localeCompare(a.due)) :
-    filter==='late' ? late : filter==='soon' ? open.filter(p=>p.due>=today && p.due<=day(29)) :
-    filter==='pay' ? pay : filter==='get' ? get : open;
-  root.innerHTML = shell(`<h1 class="sr-only">Zahlungsübersicht</h1>
-    ${people.length?`<label class="field fk-people-filter"><span class="sr-only">Nach Person filtern</span><select data-fk-person><option value="">Alle Personen</option>${people.map(x=>`<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</select></label>`:''}
-    <section class="tiles" aria-label="Offene Beträge">${tile(pay,true)}${tile(get,false)}</section>
-    ${late.length?`<p class="small fk-late-count">${late.length} überfällig · ${money(fkTotal(late))} offen</p>`:''}
-    <section class="section" aria-labelledby="list-title">
-      <div class="section-head"><h2 id="list-title">${filter==='done'?'Erledigt und storniert':'Fälligkeiten'}</h2><div class="fk-tool-actions">${btn('+ Posten','fk-new-menu','primary','aria-haspopup="dialog"')}</div></div>
-      <label class="field fk-people-filter"><span class="sr-only">Posten filtern</span><select data-fk-filter>${filters.map(([key,text])=>`<option value="${key}" ${filter===key?'selected':''}>${text}</option>`).join('')}</select></label>
-      <div class="list">${view.length?view.map(card).join(''):'<p class="panel empty muted">Keine passenden Posten.</p>'}</div>
-    </section>
-    ${waiting.length && filter!=='done'?`<section class="section" aria-label="Wartet auf Bestätigung"><div class="section-head"><h2>Wartet auf Bestätigung</h2></div><div class="list">${waiting.map(card).join('')}</div></section>`:''}
-    ${fkPerson?'':fkDraftSection()}
-    ${demo?'<footer class="small muted fk-dash-footer">Beispieldaten · Änderungen gehen beim Neuladen verloren.</footer>':''}`,
-    btn(personIcon,'account','subtle fk-icon-button','aria-label="Konto und Einstellungen" aria-haspopup="dialog"'));
-  root.querySelector('[data-fk-filter]')?.addEventListener('change', e => {
-    filter=e.currentTarget.value;
-    render();
-    root.querySelector('[data-fk-filter]')?.focus({preventScroll:true});
-  });
-  const select = root.querySelector('[data-fk-person]');
-  if(select){
-    select.value=fkPerson;
-    select.addEventListener('change', () => {
-      fkPerson=select.value;
-      render();
-      root.querySelector('[data-fk-person]')?.focus({preventScroll:true});
-    });
+// Familienkonto: kompakte Zahlungsansicht
+function fkPayableTo(recipient) {
+    if (!me?.active || !members.some(m => m.id === recipient && m.active && m.id !== me.id)) return [];
+    return posts
+      .filter(p => mine(p) && p.recipient === recipient && !finished(p) && !pending(p) && available(p) > 0)
+      .sort((a, b) => a.due.localeCompare(b.due) || a.id.localeCompare(b.id));
   }
-}
+
+function render() {
+    if (!me?.active) return;
+
+    const people = members.filter(m => m.id !== me.id && (m.active || posts.some(p => fkOther(p) === m.id)));
+    if (!people.some(m => m.id === fkPerson)) fkPerson = '';
+    const single = people.length === 1 ? people[0] : null;
+    const selected = single?.id || fkPerson;
+    const own = posts.filter(p => !selected || fkOther(p) === selected);
+    const sorted = own.filter(p => !finished(p))
+      .sort((a, b) => a.due.localeCompare(b.due) || a.id.localeCompare(b.id));
+    const waiting = sorted.filter(p => pending(p));
+    const open = sorted.filter(p => !pending(p));
+    const today = day();
+    const late = open.filter(p => p.due < today);
+    const pay = open.filter(mine);
+    const get = open.filter(p => !mine(p));
+    const payable = !demo && selected ? fkPayableTo(selected) : [];
+
+    const tile = (rows, out) => `<div class="tile ${out?'pay':'get'}">
+      <strong class="direction">${out?'↗ Du zahlst':'↙ Du bekommst'}</strong>
+      <strong class="sum">${money(fkTotal(rows))}</strong>
+      <span class="small muted">${rows.length} ${rows.length===1?'offener Posten':'offene Posten'}</span>
+    </div>`;
+    const filters = [
+      ['all','Offen'], ['late','Überfällig'], ['soon','30 Tage'],
+      ['pay','Ausgang'], ['get','Eingang'], ['done','Verlauf']
+    ];
+    const view = filter === 'done' ? own.filter(finished).sort((a,b) => b.due.localeCompare(a.due)) :
+      filter === 'late' ? late : filter === 'soon' ? open.filter(p => p.due >= today && p.due <= day(29)) :
+      filter === 'pay' ? pay : filter === 'get' ? get : open;
+
+    const personControl = single
+      ? `<span class="fk-single-person" title="${esc(single.name)}">${esc(single.name)}</span>`
+      : people.length ? `<label class="field fk-compact-person">
+          <span class="sr-only">Nach Person filtern</span>
+          <select data-fk-person><option value="">Alle</option>${people.map(m =>
+            `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('')}</select>
+        </label>` : '';
+
+    root.innerHTML = shell(`<h1 class="sr-only">Zahlungsübersicht</h1>
+      <section class="tiles" aria-label="Offene Beträge">${tile(pay,true)}${tile(get,false)}</section>
+      ${payable.length ? `<div class="fk-pay-strip">${
+        btn(`Jetzt zahlen · ${money(fkTotal(payable))}`, `fk-person-pay:${esc(selected)}`, 'primary', 'aria-haspopup="dialog"')
+      }</div>` : ''}
+      ${late.length ? `<p class="small fk-late-count">${late.length} überfällig · ${money(fkTotal(late))} offen</p>` : ''}
+      <section class="section" aria-label="${filter==='done'?'Erledigt und storniert':'Zahlungsposten'}">
+        <div class="fk-post-toolbar">
+          ${personControl}
+          <label class="field fk-compact-filter">
+            <span class="sr-only">Posten filtern</span>
+            <select data-fk-filter>${filters.map(([key,text]) =>
+              `<option value="${key}" ${filter===key?'selected':''}>${text}</option>`).join('')}</select>
+          </label>
+          ${btn('+ Posten','fk-new-menu','primary','aria-haspopup="dialog"')}
+        </div>
+        <div class="list">${view.length?view.map(card).join(''):'<p class="panel empty muted">Keine passenden Posten.</p>'}</div>
+      </section>
+      ${waiting.length && filter!=='done' ? `<section class="section" aria-label="Wartet auf Bestätigung">
+        <div class="section-head"><h2>Wartet auf Bestätigung</h2></div>
+        <div class="list">${waiting.map(card).join('')}</div>
+      </section>` : ''}
+      ${!selected || single ? fkDraftSection() : ''}
+      ${demo?'<footer class="small muted fk-dash-footer">Beispieldaten · Änderungen gehen beim Neuladen verloren.</footer>':''}`,
+      btn(personIcon,'account','subtle fk-icon-button','aria-label="Konto und Einstellungen" aria-haspopup="dialog"'));
+
+    const postSelect = root.querySelector('[data-fk-filter]');
+    postSelect.addEventListener('change', () => {
+      filter = postSelect.value;
+      render();
+      root.querySelector('[data-fk-filter]')?.focus({preventScroll:true});
+    });
+    const personSelect = root.querySelector('[data-fk-person]');
+    if (personSelect) {
+      personSelect.value = fkPerson;
+      personSelect.addEventListener('change', () => {
+        fkPerson = personSelect.value;
+        render();
+        root.querySelector('[data-fk-person]')?.focus({preventScroll:true});
+      });
+    }
+  }
+
+function fkOpenPersonPay(recipient, fromBack = false) {
+    if (demo) return;
+    const rows = fkPayableTo(recipient), today = day();
+    if (!rows.length) return;
+    if (!fromBack && rows.length === 1 && rows[0].due <= today) {
+      return fkOpenBankPayment(rows[0].id);
+    }
+
+    const list = (entries, label) => entries.length ? `<section class="list" aria-label="${label}">
+      <h2 class="small muted">${label}</h2>
+      ${entries.map(p => btn(
+        `<span>${esc(p.title)}<small class="small muted">${shortDay(p.due)}</small></span><strong>${money(available(p))}</strong>`,
+        `fk-bank-pay-list:${esc(p.id)}`, 'subtle fk-person-pay-row', 'aria-haspopup="dialog"'
+      )).join('')}
+    </section>` : '';
+
+    show(`An ${name(recipient)} zahlen`, `<div class="panel fk-payment-summary">
+      <span class="small muted">Insgesamt offen</span><strong class="sum">${money(fkTotal(rows))}</strong>
+    </div>
+    ${list(rows.filter(p => p.due <= today), 'Jetzt fällig')}
+    ${list(rows.filter(p => p.due > today), 'Später fällig')}
+    <p class="small muted">Wähle einen Posten für den GiroCode.</p>`);
+  }
 
 function fkDraftEditor(d, copy){
   if(!d) return;
@@ -249,7 +319,7 @@ function fkOpenSeries(p){
 
 function fkPrimaryBankAction(p){
   return !demo && mine(p) && !finished(p) && !pending(p)
-    ? btn('Überweisung vorbereiten',`fk-bank-pay:${esc(p.id)}`,'primary')
+    ? btn('Mit GiroCode zahlen',`fk-bank-pay:${esc(p.id)}`,'primary')
     : '';
 }
 
@@ -355,21 +425,60 @@ function openNew(back='close'){
     document.querySelector('#series-fields').hidden=val==='once'; count.disabled=val==='once'; count.min=2; count.max=yearly?10:24; count.value=yearly?3:12; count.required=!count.disabled;
   });
 }
-function openDetail(p){
-  const request=pending(p);
-  let action='';
-  if(request&&!p.cancelled){
-    action=`<p class="notice neutral small">${money(request.amount)} als gezahlt gemeldet. Warte auf die Bestätigung, bevor du erneut etwas meldest.</p>`;
-    if(!mine(p)) action+=`<form class="stack" data-form="decide" data-id="${esc(p.id)}" data-payment="${esc(request.id)}"><p class="form-error" role="alert"></p><div class="split"><button class="button danger" type="submit" name="choice" value="no">Nicht erhalten</button><button class="button primary" type="submit" name="choice" value="yes">Eingang bestätigen</button></div></form>`;
-  }else if(mine(p)&&!finished(p)){
-    action=`<form class="stack" data-form="report" data-id="${esc(p.id)}" data-request="${uid()}"><label class="field">Überwiesener Betrag in Euro<input required name="amount" inputmode="decimal" maxlength="10" value="${amtInput(available(p))}"></label><p class="form-error" role="alert"></p><button class="button primary" type="submit">Zahlung melden</button></form><p class="muted small">Erst melden, wenn du das Geld tatsächlich überwiesen hast.</p>`;
+function openDetail(p) {
+    const report = pending(p), rest = available(p), done = finished(p);
+    const outgoing = mine(p);
+    const state = p.cancelled ? 'Storniert' : done ? 'Erledigt' : report ? 'Bestätigung offen' : 'Offen';
+    const amount = done ? p.amount : rest;
+    const who = outgoing ? `An ${name(p.recipient)}` : `Von ${name(p.payer)}`;
+
+    const options = fkPostTools(p) +
+      (p.created_by === me.id && !p.cancelled && !p.fk_payments.some(x => x.status !== 'rejected')
+        ? btn('Posten stornieren', `cancel:${esc(p.id)}`, 'subtle danger') : '');
+    const log = p.fk_payments.filter(x => x.status !== 'pending').map(x => `<div class="person small">
+      <span>${x.status==='confirmed'?'Eingang bestätigt':'Nicht erhalten'}</span><strong>${money(x.amount)}</strong>
+    </div>`).join('');
+
+    let actions = '';
+    if (report && !p.cancelled) {
+      actions = `<p class="small muted">${money(report.amount)} als gezahlt gemeldet.</p>`;
+      if (!outgoing) actions += `<form class="stack" data-form="decide" data-id="${esc(p.id)}" data-payment="${esc(report.id)}">
+        <p class="form-error" role="alert"></p>
+        <div class="split"><button class="button danger" type="submit" name="choice" value="no">Nicht erhalten</button>
+        <button class="button primary" type="submit" name="choice" value="yes">Eingang bestätigen</button></div>
+      </form>`;
+    } else if (outgoing && !done) {
+      actions = `<div class="fk-payment-actions">${fkPrimaryBankAction(p)}
+        ${btn('Schon überwiesen?', `fk-open-report:${esc(p.id)}`, 'subtle', 'aria-haspopup="dialog"')}
+      </div>`;
+    }
+
+    show(p.title, `<p class="small muted">${esc(who)} · Fällig am ${fullDay(p.due)}${p.series_id?' · Serientermin':''}</p>
+      <div class="panel fk-payment-summary">
+        <div class="fk-payment-amount"><strong class="sum">${money(amount)}</strong><span class="small fk-payment-state">${state}</span></div>
+        ${!done && rest!==p.amount ? `<span class="small muted">Ursprünglich ${money(p.amount)}</span>` : ''}
+      </div>
+      ${actions}
+      ${log ? `<details class="fk-payment-more"><summary>Zahlungsverlauf</summary><div>${log}</div></details>` : ''}
+      ${options ? `<details class="fk-payment-more"><summary>Weitere Optionen</summary><div class="fk-tool-actions">${options}</div></details>` : ''}`,
+      {afterBack:fkDocHeaderIcon()});
+    fkBindSavedFiles(p);
   }
-  if(p.created_by===me.id&&!p.cancelled&&!p.fk_payments.some(x=>x.status!=='rejected')) action+=btn('Posten stornieren',`cancel:${esc(p.id)}`,'subtle danger');
-  const log=p.fk_payments.filter(x=>x.status!=='pending').map(x=>`<div class="person small"><span>${x.status==='confirmed'?'Eingang bestätigt':'Nicht erhalten'}</span><strong>${money(x.amount)}</strong></div>`).join('');
-  show(p.title,`<p class="muted">${esc(direction(p))} · Fällig am ${fullDay(p.due)}${p.series_id?' · Serientermin':''}</p>
-    <div class="panel"><p class="small muted">${p.cancelled?'Storniert':'Offener Rest'}</p><strong class="sum">${money(p.cancelled?p.amount:available(p))}</strong><p class="small muted">${money(p.amount)} ursprünglich</p></div>${fkPrimaryBankAction(p)}${action}${fkPostTools(p)}${log?`<hr class="rule"><div><h2>Zahlungsverlauf</h2>${log}</div>`:''}`,{afterBack:fkDocHeaderIcon()});
-  fkBindSavedFiles(p);
-}
+
+function fkOpenPaymentReport(id) {
+    const p = posts.find(x => x.id === id);
+    if (!p || !me?.active || !mine(p) || finished(p) || pending(p)) return;
+
+    show('Zahlung melden', `<p class="small muted">${esc(p.title)} · An ${esc(name(p.recipient))}</p>
+      <form class="stack" data-form="report" data-id="${esc(p.id)}" data-request="${uid()}">
+        <label class="field">Überwiesener Betrag in Euro
+          <input required name="amount" inputmode="decimal" maxlength="10" value="${amtInput(available(p))}">
+        </label>
+        <p class="form-error" role="alert"></p>
+        <button class="button primary" type="submit">Zahlung melden</button>
+      </form>`, {back:'fk-post'});
+  }
+
 const linkIcon = svg('<path d="M10 13a4 4 0 0 0 6 .4l4-4a4 4 0 0 0-5.7-5.7l-2 2m1.7 5.3a4 4 0 0 0-6-.4l-4 4a4 4 0 0 0 5.7 5.7l2-2"/>');
 const chevron = svg('<path d="m9 6 6 6-6 6"/>');
 const settingsRow = (title, secondary, action) => btn(`<span><strong>${esc(title)}</strong>${secondary?`<span class="small muted">${esc(secondary)}</span>`:''}</span>${chevron}`,action,'subtle fk-settings-row');
@@ -827,6 +936,11 @@ document.addEventListener('click',async e=>{
         const p=posts.find(x=>x.id===modal.querySelector('form')?.dataset.id);
         if(p)return openDetail(p);
       }
+      if(id==='fk-bank-list'){
+        const postId=modal.querySelector('[data-fk-bank-post]')?.dataset.fkBankPost;
+        const p=posts.find(x=>x.id===postId);
+        if(p && fkPayableTo(p.recipient).length) return fkOpenPersonPay(p.recipient,true);
+      }
       if(id==='fk-bank-post'){
         const p=posts.find(x=>x.id===modal.querySelector('[data-fk-bank-post]')?.dataset.fkBankPost);
         if(p) return openDetail(p);
@@ -849,6 +963,9 @@ document.addEventListener('click',async e=>{
   if(action==='fk-split')return fkOpenSplit();
   if(action==='fk-reminders')return fkOpenReminders();
   if(action==='fk-bank-profile')return fkOpenBankProfile();
+  if(action==='fk-person-pay')return fkOpenPersonPay(id);
+  if(action==='fk-open-report')return fkOpenPaymentReport(id);
+  if(action==='fk-bank-pay-list')return fkOpenBankPayment(id,true);
   if(action==='fk-bank-pay')return fkOpenBankPayment(id);
   if(action==='fk-edit-draft'||action==='fk-copy-draft'){
     if(fkMayLeaveDialog())return fkDraftEditor(fkDrafts?.find(d=>d.id===id),action==='fk-copy-draft');
@@ -1722,11 +1839,11 @@ function fkBankQrImage(payload){
   return canvas.toDataURL('image/png');
 }
 
-async function fkOpenBankPayment(id){
+async function fkOpenBankPayment(id,fromList=false){
   const p=posts.find(x=>x.id===id);
   if(demo || !me?.active || !familyId || !p || !mine(p) || finished(p) || pending(p)) return;
   const {group,same}=fkBankContext();
-  show('Überweisung vorbereiten',`<div class="stack" data-fk-bank-post="${esc(id)}"><p role="status">Wird geladen …</p></div>`,{back:'fk-bank-post'});
+  show('Überweisung vorbereiten',`<div class="stack" data-fk-bank-post="${esc(id)}"><p role="status">Wird geladen …</p></div>`,{back:fromList?'fk-bank-list':'fk-bank-post'});
   const panel=modal.querySelector('[data-fk-bank-post]');
   try {
     const bank=await fkInviteDeadline(familyData('fk_bank_for_post',{
