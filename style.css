@@ -205,3 +205,24 @@ body.fk-glow-ready::before {
 @media (max-width:365px) {
   [data-fk-bulk-select] .fk-bulk-columns.has-credits { grid-template-columns:minmax(0,1fr); }
 }
+
+/* Familienkonto: Zahlungsverlauf mit Notizen und Richtungs-Glow */
+.entry[data-fk-flow="out"] { --fk-edge-rgb: 245, 98, 119; }
+.entry[data-fk-flow="in"] { --fk-edge-rgb: 79, 222, 167; }
+.entry[data-fk-flow] {
+  background-image: radial-gradient(ellipse 6.25rem 130% at 100% 55%,
+    rgba(var(--fk-edge-rgb), .25), rgba(var(--fk-edge-rgb), .08) 50%, transparent 100%);
+}
+.fk-payment-note-field textarea {
+  width: 100%; min-width: 0; min-height: 66px; padding: 9px 11px; resize: vertical;
+  border: 1px solid #4b5570; border-radius: 11px; background: #141823; color: var(--text);
+  font: inherit; font-size: var(--m);
+}
+.fk-payment-note-field textarea::placeholder { color: var(--muted); opacity: .8; }
+.fk-payment-note-copy {
+  display: grid; gap: 3px; min-width: 0; padding: 8px 10px;
+  border-inline-start: 2px solid var(--accent); background: var(--raised); border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.fk-payment-note-copy > span { white-space: pre-wrap; }
+.person .fk-payment-note-copy { margin-block-start: 5px; }

@@ -71,7 +71,7 @@ function fkMayLeaveDialog(){
   if(fetching || replacingPage || modal.querySelector(
     '[data-fk-admin] button[data-command]:disabled, [data-fk-admin] button[type="submit"]:disabled, #fk-admin-mail button:disabled'
   )) return false;
-  const dirty = [...modal.querySelectorAll('form input, form select, form textarea')].some(el => {
+  const dirty = [...modal.querySelectorAll('form input, form select, form textarea, [data-fk-bulk-view] textarea')].some(el => {
     if(el.disabled || el.readOnly || ['hidden','button','submit'].includes(el.type)) return false;
     if(el.type === 'checkbox' || el.type === 'radio') return el.checked !== el.defaultChecked;
     if(el.tagName === 'SELECT') {
@@ -543,7 +543,8 @@ function fkBulkContext() {
 }
 
 function fkBulkRpc(ctx, command, id, extra = {}) {
-  return fkInviteDeadline(familyData('fk_bulk_pay',{
+  const endpoint = ['open','report','confirm'].includes(command) ? 'fk_bulk_with_note' : 'fk_bulk_pay';
+  return fkInviteDeadline(familyData(endpoint,{
     command_arg:command, family_arg:ctx.group, id_arg:id, ...extra
   }),12000,'FK-BULK');
 }
@@ -618,12 +619,15 @@ function fkShowBulk(data,ctx) {
     <details class="fk-payment-more"><summary>${data.items.length} ausgewählte Posten</summary>
       <div>${fkBulkItemList(data,ctx.actor)}</div>
     </details>
+    ${fkPaymentNoteMarkup(data.payment_note)}
+    ${prepared?fkPaymentNoteField():''}
     ${actions}<p class="small muted" role="status" data-fk-bulk-error></p>
   </div>`);
 
   const panel = modal.querySelector('[data-fk-bulk-view]');
   const error = panel.querySelector('[data-fk-bulk-error]');
   const controls = [...panel.querySelectorAll('[data-fk-bulk-action]')];
+  const noteInput = panel.querySelector('textarea[name="payment_note"]');
   let busy = false;
 
   for (const b of controls) b.addEventListener('click',async () => {
@@ -634,11 +638,13 @@ function fkShowBulk(data,ctx) {
     )) return;
     busy = true;
     controls.forEach(el => el.disabled = true);
+    if(noteInput) noteInput.readOnly=true;
     error.textContent = '';
     try {
       const fresh = action==='withdraw-zero'
         ? await fkOffsetRpc(ctx,action,data.id)
-        : await fkBulkRpc(ctx,action,data.id);
+        : await fkBulkRpc(ctx,action,data.id,action==='report'
+          ? {note_arg:fkReadPaymentNote(noteInput?.value)} : {});
       if (ctx.here(panel)) fkShowBulk(fresh,ctx);
       await reload();
     } catch (e) {
@@ -647,6 +653,7 @@ function fkShowBulk(data,ctx) {
     } finally {
       busy = false;
       controls.forEach(el => el.disabled = false);
+      if(noteInput) noteInput.readOnly=false;
     }
   });
 
@@ -953,7 +960,7 @@ function fkOverviewCards(rows, today) {
     const count = `${entry.length} ${entry.length === 1 ? 'offener Termin' : 'offene Termine'}`;
     const repeat = svg('<path d="m17 2 4 4-4 4M3 11V9a3 3 0 0 1 3-3h15m-14 8-4 4 4 4m14-9v2a3 3 0 0 1-3 3H3"/>');
     return `<details class="fk-overview-series">
-      <summary class="entry">
+      <summary class="entry" data-fk-flow="${mine(first)?'out':'in'}">
         <span class="dot ${mine(first) ? '' : 'in'}" aria-hidden="true">${repeat}</span>
         <span class="meta">
           <strong>${esc(first.title)}</strong>
@@ -971,10 +978,28 @@ function fkOverviewCards(rows, today) {
   }).join('');
 }
 
+// Familienkonto: Zahlungsverlauf mit Notizen und Richtungs-Glow
+function fkPaymentNoteField() {
+  return `<label class="field fk-payment-note-field">Notiz an die andere Person (optional)
+    <textarea name="payment_note" rows="2" maxlength="300" placeholder="z. B. Gerade per Echtzeitüberweisung gesendet"></textarea>
+  </label>`;
+}
+
+function fkReadPaymentNote(raw) {
+  const note = String(raw ?? '').trim();
+  if (note.length > 300) throw Error('Die Notiz darf höchstens 300 Zeichen lang sein.');
+  return note || null;
+}
+
+function fkPaymentNoteMarkup(note) {
+  if (typeof note !== 'string' || !note.trim()) return '';
+  return `<span class="fk-payment-note-copy small"><strong>Notiz zur Zahlung</strong><span>${esc(note)}</span></span>`;
+}
+
 function card(p){
   const overdue=p.due<day()&&!finished(p)&&!pending(p);
   const state=p.cancelled?'Storniert':finished(p)?'Erledigt':pending(p)?'Bestätigung offen':overdue?'Überfällig':p.due===day()?'Heute fällig':'Offen';
-  return `<button type="button" class="entry" data-do="detail:${esc(p.id)}"><span class="dot ${mine(p)?'':'in'}" aria-hidden="true">${mine(p)?'↗':'↙'}</span><span class="meta"><strong>${esc(p.title)}</strong><span class="small muted">${esc(direction(p))} · ${shortDay(p.due)}</span></span><span class="amount"><strong>${money(finished(p)?p.amount:available(p))}</strong><span class="status small ${overdue?'late':finished(p)&&!p.cancelled?'done':''}">${state}${overdue&&pending(p)?'<span class="sr-only">, überfällig</span>':''}</span></span></button>`;
+  return `<button type="button" class="entry"${finished(p)?'':' data-fk-flow="'+(mine(p)?'out':'in')+'"'} data-do="detail:${esc(p.id)}"><span class="dot ${mine(p)?'':'in'}" aria-hidden="true">${mine(p)?'↗':'↙'}</span><span class="meta"><strong>${esc(p.title)}</strong><span class="small muted">${esc(direction(p))} · ${shortDay(p.due)}</span></span><span class="amount"><strong>${money(finished(p)?p.amount:available(p))}</strong><span class="status small ${overdue?'late':finished(p)&&!p.cancelled?'done':''}">${state}${overdue&&pending(p)?'<span class="sr-only">, überfällig</span>':''}</span></span></button>`;
 }
 function openNew(back='close'){
   const choices=members.filter(x=>x.active&&x.id!==me.id);
@@ -1011,14 +1036,14 @@ function openDetail(p) {
       !p.fk_payments.some(x => x.status !== 'rejected')
       ? fkActionIcon('cancel', `cancel:${esc(p.id)}`, 'Posten stornieren') : '';
     const log = p.fk_payments.filter(x => x.status !== 'pending').map(x => `<div class="person small">
-      <span>${x.bulk_id?'Sammelzahlung':x.settlement_id?'Verrechnet':x.status==='confirmed'?'Eingang bestätigt':'Nicht erhalten'}</span><strong>${money(x.amount)}</strong>
+      <span>${x.bulk_id?'Sammelzahlung':x.settlement_id?'Verrechnet':x.status==='confirmed'?'Eingang bestätigt':'Nicht erhalten'}${fkPaymentNoteMarkup(x.payment_note)}</span><strong>${money(x.amount)}</strong>
     </div>`).join('');
 
     let actions = '';
     if (report?.bulk_id) {
       actions=btn('Sammelzahlung öffnen',`fk-bulk-open:${esc(report.bulk_id)}`,'primary');
     } else if (report && !p.cancelled) {
-      actions = `<p class="small muted">${money(report.amount)} als gezahlt gemeldet.</p>`;
+      actions = `<p class="small muted">${money(report.amount)} als gezahlt gemeldet.</p>${fkPaymentNoteMarkup(report.payment_note)}`;
       if (!outgoing) actions += `<form class="stack" data-form="decide" data-id="${esc(p.id)}" data-payment="${esc(report.id)}">
         <p class="form-error" role="alert"></p>
         <div class="split"><button class="button danger" type="submit" name="choice" value="no">Nicht erhalten</button>
@@ -1050,7 +1075,8 @@ function fkOpenPaymentReport(id) {
         <label class="field">Überwiesener Betrag in Euro
           <input required name="amount" inputmode="decimal" maxlength="10" value="${amtInput(available(p))}">
         </label>
-        <p class="form-error" role="alert"></p>
+        ${fkPaymentNoteField()}
+      <p class="form-error" role="alert"></p>
         <button class="button primary" type="submit">Zahlung melden</button>
       </form>`, {back:'fk-post'});
   }
@@ -1557,7 +1583,11 @@ async function submit(form,input,submitter){
   const post=posts.find(p=>p.id===form.dataset.id); if(!post)throw Error('Der Posten ist nicht verfügbar.');
   if(form.dataset.form==='report'){
     const amount=cents(input.get('amount')); if(amount>available(post))throw Error('Der Betrag ist größer als der offene Rest.');
-    if(demo)post.fk_payments.push({id:form.dataset.request,status:'pending',amount}); else await rpc('fk_group_report',{family_arg:familyId,post_arg:post.id,req:form.dataset.request,amount_arg:amount});
+    const paymentNote = fkReadPaymentNote(input.get('payment_note'));
+    if(demo) post.fk_payments.push({id:form.dataset.request,status:'pending',amount,payment_note:paymentNote});
+    else await rpc('fk_group_report_with_note', {
+      family_arg:familyId,post_arg:post.id,req:form.dataset.request,amount_arg:amount,note_arg:paymentNote
+    });
     modal.close(); await reload(); info('Zahlung gemeldet.');
   }else if(form.dataset.form==='decide'){
     if(!submitter)return;
