@@ -1317,6 +1317,7 @@ function fkNewMenu(){
   </div>`);
 }
 
+// Familienkonto: adaptive Dokumentkompression
 const fkDocLimit = 5 * 1024 * 1024;
 const fkDocSmall = 640 * 1024;
 
@@ -1325,13 +1326,12 @@ function fkDocDimensions(view, type){
     if(view.byteLength<33 || view.getUint32(8)!==13 || view.getUint32(12)!==0x49484452) return null;
     for(let i=8; i+8<=view.byteLength;){
       const chunk=view.getUint32(i+4);
-      if(chunk===0x6163544c) return null; // Animierte PNGs nicht in Standbilder umwandeln.
+      if(chunk===0x6163544c) return null; // Animierte PNGs nicht umwandeln.
       if(chunk===0x49444154) return [view.getUint32(16),view.getUint32(20)];
       i+=12+view.getUint32(i);
     }
     return null;
   }
-
   let size=null;
   for(let i=2; i+3<view.byteLength;){
     if(view.getUint8(i++)!==0xff) return null;
@@ -1354,9 +1354,10 @@ async function fkPrepareDocument(file){
   const jpg=view.byteLength>=3 && view.getUint16(0)===0xffd8 && view.getUint8(2)===0xff;
   const pdf=view.byteLength>=5 && view.getUint32(0)===0x25504446 && view.getUint8(4)===0x2d;
   if(!png&&!jpg&&!pdf) throw Error('Wähle eine PDF-, JPG- oder PNG-Datei.');
+
   const type=pdf?'application/pdf':png?'image/png':'image/jpeg';
-  const original=()=>file.slice(0,file.size,type);
-  if(file.size<=fkDocSmall || (pdf && file.size<=fkDocLimit)) return original();
+  const original=file.slice(0,file.size,type);
+  if(file.size<=fkDocSmall || (pdf && file.size<=fkDocLimit)) return original;
   if(pdf) throw Error('PDF zu groß (max. 5 MiB). Verwende eine kleinere PDF.');
 
   const size=fkDocDimensions(view,type);
@@ -1364,33 +1365,39 @@ async function fkPrepareDocument(file){
       file.size<=20*1024*1024 && typeof createImageBitmap==='function'){
     let image, canvas;
     try {
-      image=await createImageBitmap(original(),{imageOrientation:'from-image'});
-      const scale=Math.min(1,2800/Math.max(image.width,image.height));
-      if(scale===1 || Math.min(image.width,image.height)*scale>=800){
-        canvas=document.createElement('canvas');
-        canvas.width=Math.max(1,Math.round(image.width*scale));
-        canvas.height=Math.max(1,Math.round(image.height*scale));
-        const ctx=canvas.getContext('2d');
-        ctx.imageSmoothingQuality='high';
-        ctx.drawImage(image,0,0,canvas.width,canvas.height);
+      image=await createImageBitmap(original,{imageOrientation:'from-image'});
+      const long=Math.max(image.width,image.height), short=Math.min(image.width,image.height);
+      const scale=Math.min(1,Math.max(2800/long,800/short));
+      canvas=document.createElement('canvas');
+      canvas.width=Math.max(1,Math.round(image.width*scale));
+      canvas.height=Math.max(1,Math.round(image.height*scale));
+      const ctx=canvas.getContext('2d',png?{willReadFrequently:true}:undefined);
+      ctx.imageSmoothingQuality='high';
+      ctx.drawImage(image,0,0,canvas.width,canvas.height);
 
-        const encode=quality=>new Promise(resolve=>canvas.toBlob(resolve,type,quality));
-        const fit=b=>b?.type===type && b.size>0 && b.size<=fkDocLimit &&
-          (file.size>fkDocLimit ? b.size<file.size : b.size<=file.size*.88);
-        const sharp=await encode(.90);
-        if(fit(sharp)) return sharp;
-        if(jpg && file.size>fkDocLimit){
-          const smaller=await encode(.86);
-          if(fit(smaller)) return smaller;
-        }
+      let alpha=false;
+      for(let y=0; png && !alpha && y<canvas.height; y+=64){
+        const data=ctx.getImageData(0,y,canvas.width,Math.min(64,canvas.height-y)).data;
+        for(let i=3;i<data.length;i+=4) if(data[i]!==255){ alpha=true; break; }
       }
-    } catch { /* Original nur verwenden, wenn es ins Limit passt. */ }
+
+      const format=alpha?'image/png':'image/jpeg';
+      const encode=q=>new Promise(resolve=>canvas.toBlob(resolve,format,q));
+      const fit=b=>b?.type===format && b.size>0 && b.size<=fkDocLimit &&
+        (file.size>fkDocLimit || b.size<=file.size*.88);
+      const best=await encode(jpg ? .90 : .88);
+      if(fit(best)) return best;
+      if(!alpha && file.size>fkDocLimit){
+        const smaller=await encode(jpg ? .86 : .84);
+        if(fit(smaller)) return smaller;
+      }
+    } catch { /* Original verwenden, wenn es ins Limit passt. */ }
     finally {
       image?.close();
       if(canvas){canvas.width=0;canvas.height=0;}
     }
   }
-  if(file.size<=fkDocLimit) return original();
+  if(file.size<=fkDocLimit) return original;
   throw Error('Das Bild passt nicht unter 5 MiB. Wähle eine kleinere Aufnahme oder einen kleineren PDF-Scan.');
 }
 
