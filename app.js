@@ -48,9 +48,8 @@ window.addEventListener('hashchange',()=>{
   const token=readInvitation();
   if(token&&!demo){inviteToken=token;if(client)reload().catch(error=>info(message(error)));}
 });
-const head = action => `<header class="top">${me?.active
-  ? '<button type="button" class="brand fk-home" data-do="fk-home" aria-label="Zur Zahlungsübersicht">'
-  : '<div class="brand">'}<img src="./icon.svg" alt=""><div><strong>Familienkonto</strong><small class="small muted">${esc(familyName||'Wer zahlt was?')}</small></div>${me?.active?'</button>':'</div>'}${action}</header>`;
+const head = action => fkSpaceHead(action);
+
 const shell = (content, action='') => `<main class="shell">${head(action)}${content}</main>`;
 const info = (message='') => { toast.textContent=message; clearTimeout(timeout); if(message) timeout=setTimeout(()=>toast.textContent='',4500); };
 function message(error){
@@ -64,6 +63,7 @@ function show(title,body,{variant='',leading='',headerActions='',afterBack='',ba
   modal.scrollTop=0;
   if(!modal.open) modal.showModal();
   else modal.querySelector('#dialog-title')?.focus();
+  fkEnhanceContactDialog();
 }
 // Ein Klick zählt nur, wenn er außerhalb beginnt und endet (auch auf Mobilgeräten).
 // Familienkonto: Navigation und schlankes Admin-Menue
@@ -133,6 +133,7 @@ function fkPayableTo(recipient) {
   }
 
 function render() {
+  if(fkContactSolo && !inviteToken){void fkRenderSolo();return;}
     if (!me?.active) return;
 
     const people = members.filter(m => m.id !== me.id && (m.active || posts.some(p => fkOther(p) === m.id)));
@@ -193,9 +194,11 @@ function render() {
         <div class="list">${individualWaiting.map(card).join('')}</div>
       </section>` : ''}
       ${!selected || single ? fkDraftSection() : ''}
+      <section class="section" data-fk-family-contact-posts></section>
       ${demo?'<footer class="small muted fk-dash-footer">Beispieldaten · Änderungen gehen beim Neuladen verloren.</footer>':''}`,
       btn(personIcon,'account','subtle fk-icon-button','aria-label="Konto und Einstellungen" aria-haspopup="dialog"'));
 
+    fkContactFamilyPosts(root.querySelector('[data-fk-family-contact-posts]'));
     const postSelect = root.querySelector('[data-fk-filter]');
     postSelect.addEventListener('change', () => {
       filter = postSelect.value;
@@ -1481,6 +1484,7 @@ function fkClearBankIntro(session) {
   }
 
 async function fkMaybeBankIntro(actor, group, token) {
+  if(fkContactSolo)return;
     const key = `${actor}:${group}`;
     const current = () => token === generation && me?.active &&
       me.id === actor && familyId === group && !inviteToken && !replacingPage;
@@ -1497,7 +1501,7 @@ async function fkMaybeBankIntro(actor, group, token) {
       return; // Bei einem Ladefehler nicht behaupten, dass die IBAN fehlt.
     }
 
-    if (!current() || modal.open || fetching || document.hidden ||
+    if(fkContactSolo || !current() || modal.open || fetching || document.hidden ||
         fkBankIntroSeen.has(key)) return;
 
     fkBankIntroSeen.add(key);
@@ -1550,6 +1554,7 @@ async function fkSaveBankIntro(form, input) {
 async function load(session,preferredFamily){
   const token=++generation;
   fkClearBankIntro(session);
+  fkContactSession(session);
   fkAttachSession(session);
   if(!session){fkEmailRequest=null;email='';accountEmail='';familyName=undefined;familyId=null;families=[];if(modal.open)modal.close();login();return;}
   const actor=session.user.id;
@@ -1827,6 +1832,7 @@ document.addEventListener('click',async e=>{
   if(action==='family')return openFamily();
   if(action==='families')return openFamilies();
   if(action==='family-switch'){
+    fkContactSolo=false;
     if(!families.some(f=>f.id===id))return;
     if(id===familyId)return openFamily();
     fetching=true;button.disabled=true;
@@ -2809,5 +2815,413 @@ function fkGuardBankQr({bank,p,group,same,panel,img,save}){
     }finally{
       confirm.disabled=false;
     }
+  });
+}
+
+// Familienkonto: Einzelbereich und vorgemerkte Kontakte
+var fkContactActor, fkContactSolo, fkContactSelection, fkContactHistory;
+
+function fkSpaceHead(action){
+  const inside=!!(me?.active || fkContactActor) && !inviteToken;
+  if(!inside) return `<header class="top"><div class="brand"><img src="./icon.svg" alt=""><strong>Familienkonto</strong></div>${action}</header>`;
+  const label=fkContactSolo?'Einzeln':familyName||'Familien';
+  const title=fkContactSolo?`<button type="button" class="brand fk-home fk-space-brand" data-fk-space="home" aria-label="Zur Übersicht"><img src="./icon.svg" alt=""><strong>${esc(label)}</strong></button>`:
+    `<button type="button" class="brand fk-home fk-space-brand" data-do="fk-home" aria-label="Zur Zahlungsübersicht"><img src="./icon.svg" alt=""><strong>${esc(label)}</strong></button>`;
+  const switcher=demo?'':`<button type="button" class="button subtle fk-icon-button fk-space-switch" data-fk-space="switch" aria-label="Bereich wechseln" title="Bereich wechseln" aria-haspopup="dialog">${svg('<path d="M4 8h15m-4-4 4 4-4 4M20 16H5m4-4-4 4 4 4"/>')}</button>`;
+  return `<header class="top"><div class="fk-space-head">${title}${switcher}</div>${action}</header>`;
+}
+function fkContactSession(session){
+  const id=session?.user?.id||null;
+  if(id!==fkContactActor){fkContactSolo=false;fkContactSelection='';fkContactHistory=false;}
+  fkContactActor=id;
+}
+function fkContactRpc(action, group, id=null, data={}){
+  return fkInviteDeadline(familyData('fk_contact_book',{action_arg:action,family_arg:group,id_arg:id,data_arg:data}),10000,'FK-CONTACT');
+}
+function fkContactContext(group){
+  const actor=fkContactActor;
+  return () => !!actor && actor===fkContactActor && (group===null ? fkContactSolo : !fkContactSolo && familyId===group && me?.active);
+}
+function fkPlus(label){
+  const b=document.createElement('button');
+  b.type='button';b.className='button subtle fk-icon-button fk-contact-plus';
+  b.setAttribute('aria-label',label);b.title=label;b.innerHTML=svg('<path d="M12 5v14M5 12h14"/>');return b;
+}
+function fkContactError(error){
+  if(error?.code==='PGRST202') return 'Das Supabase-Update für Kontakte fehlt noch.';
+  return error instanceof Error ? error.message : message(error);
+}
+function fkOpenSpacePicker(){
+  if(!fkContactActor||demo||inviteToken) return;
+  show('Bereich wechseln',`<div class="fk-account-actions" data-fk-spaces>
+    <button type="button" class="button subtle fk-settings-row" data-fk-space="solo"><span><strong>Einzeln</strong><br><small class="small muted">Private Kontakte${fkContactSolo?' · Aktiv':''}</small></span>${chevron}</button>
+    ${families.map(f=>`<button type="button" class="button subtle fk-settings-row" data-fk-space="${esc(f.id)}"><span>${esc(f.name)}${!fkContactSolo&&f.id===familyId?'<br><small class="small muted">Aktiv</small>':''}</span>${chevron}</button>`).join('')}
+  </div>`);
+}
+// Als separates Event registriert: bestehende data-do-Routen bleiben unverändert.
+document.addEventListener('click', async event=>{
+  const b=event.target.closest?.('[data-fk-space]');
+  if(!b||b.disabled||fetching||replacingPage||!fkContactActor||inviteToken) return;
+  const target=b.dataset.fkSpace;
+  if(target==='switch') return fkOpenSpacePicker();
+  if(target==='home'){
+    fkContactSelection='';fkContactHistory=false;return fkRenderSolo();
+  }
+  if(modal.open&&!fkMayLeaveDialog()) return;
+  if(target==='solo'){
+    if(modal.open)modal.close();fkContactSolo=true;return fkRenderSolo();
+  }
+  if(!families.some(f=>f.id===target))return;
+  const wasSolo=fkContactSolo;
+  if(modal.open)modal.close();fkContactSolo=false;
+  try { await reload(target); }
+  catch(e){fkContactSolo=wasSolo;if(wasSolo)fkRenderSolo();info(fkContactError(e));}
+});
+
+function fkContactTiles(rows){
+  return `<div class="tiles" aria-label="Fällige Kontaktposten">${['pay','get'].map(side=>{
+    const due=rows.filter(p=>p.side===side&&p.state==='open'&&p.due<=fkBerlinDay());
+    return `<div class="tile ${side}"><strong class="direction">${side==='pay'?'↗ Du zahlst':'↙ Du bekommst'}</strong>
+      <strong class="sum">${money(due.reduce((a,p)=>a+p.amount,0))}</strong>
+      <span class="small muted">${due.length} ${due.length===1?'fälliger Posten':'fällige Posten'}</span></div>`;
+  }).join('')}</div>`;
+}
+function fkContactRows(rows, contacts){
+  const hit=new Map(contacts.map(c=>[c.id,c]));
+  function card(p){
+    const out=p.side==='pay', due=p.due<fkBerlinDay();
+    const status=p.state==='open'?(due?'Überfällig':'Offen'):p.state==='paid'?'Manuell erfasst':'Storniert';
+    return `<button type="button" class="entry" data-fk-contact-post="${esc(p.id)}" ${p.state==='open'?`data-fk-flow="${out?'out':'in'}"`:''}>
+      <span class="dot ${out?'':'in'}" aria-hidden="true">${out?'↗':'↙'}</span>
+      <span class="meta"><strong>${esc(p.title)}</strong><span class="small muted">${out?'An':'Von'} ${esc(hit.get(p.contact_id)?.name)} · ${shortDay(p.due)}</span></span>
+      <span class="amount"><strong>${money(p.amount)}</strong><span class="small status${p.state==='open'&&due?' late':''}">${status}</span></span></button>`;
+  }
+  const seen=new Set();
+  return rows.map(p=>{
+    if(!p.series_id||p.state!=='open')return card(p);
+    const key=p.contact_id+':'+p.series_id;
+    if(seen.has(key))return '';
+    seen.add(key);
+    const terms=rows.filter(x=>x.contact_id===p.contact_id&&x.series_id===p.series_id&&x.state==='open');
+    if(terms.length===1)return card(p);
+    return `<details class="fk-overview-series"><summary class="entry"><span class="dot" aria-hidden="true">${svg('<path d="m17 2 4 4-4 4M3 11V9a3 3 0 0 1 3-3h15m-14 8-4 4 4 4m14-9v2a3 3 0 0 1-3 3H3"/>')}</span>
+      <span class="meta"><strong>${esc(p.title)}</strong><span class="small muted">${esc(hit.get(p.contact_id)?.name)} · ${shortDay(p.due)} · ${terms.length} Termine</span></span>
+      <span class="amount fk-series-amount"><strong>${money(p.amount)}</strong><span class="fk-series-chevron" aria-hidden="true"></span></span></summary><div class="list fk-series-terms">${terms.map(card).join('')}</div></details>`;
+  }).join('');
+}
+function fkBindContactRows(panel,group,book,refresh){
+  panel.querySelectorAll('[data-fk-contact-post]').forEach(b=>b.addEventListener('click',()=>{
+    const p=book.posts.find(x=>x.id===b.dataset.fkContactPost), c=book.contacts.find(x=>x.id===p?.contact_id);
+    if(p&&c)fkOpenContactPost(group,c,p,refresh);
+  }));
+}
+async function fkRenderSolo(){
+  if(!fkContactActor||!fkContactSolo||inviteToken||demo)return;
+  const here=fkContactContext(null);
+  const account=me?.active?btn(personIcon,'account','subtle fk-icon-button','aria-label="Konto und Einstellungen"'):
+    btn(personIcon,'logout','subtle fk-icon-button','aria-label="Abmelden"');
+  root.innerHTML=shell('<p class="panel muted" data-fk-solo-loading role="status">Einzeln wird geladen …</p>',account);
+  const loadNode=root.querySelector('[data-fk-solo-loading]');
+  try{
+    const book=await fkContactRpc('list',null);
+    if(!here()||!loadNode.isConnected)return;
+    const contacts=book.contacts.filter(c=>!c.archived), all=book.posts;
+    if(!contacts.some(c=>c.id===fkContactSelection))fkContactSelection='';
+    const scoped=all.filter(p=>!fkContactSelection||p.contact_id===fkContactSelection);
+    const rows=scoped.filter(p=>fkContactHistory?p.state!=='open':p.state==='open');
+    root.innerHTML=shell(`<h1 class="sr-only">Einzeln</h1>${fkContactTiles(scoped)}
+      <section class="section" aria-label="Private Kontaktposten"><div class="fk-post-toolbar fk-contact-toolbar">
+        <label class="field"><span class="sr-only">Nach Kontakt filtern</span><select data-fk-solo-person><option value="">Alle Kontakte</option>
+          ${contacts.map(c=>`<option value="${esc(c.id)}" ${c.id===fkContactSelection?'selected':''}>${esc(c.name)}</option>`).join('')}</select></label>
+        <button type="button" class="button subtle" data-fk-solo-history>${fkContactHistory?'Offen':'Verlauf'}</button>
+        <button type="button" class="button primary" data-fk-solo-post>+ Posten</button>
+      </div><div class="list" data-fk-solo-list>${rows.length?fkContactRows(rows,book.contacts):'<p class="panel empty muted">Keine Posten.</p>'}</div>
+      <button type="button" class="button subtle fk-contact-book-button" data-fk-solo-book>Kontakte</button></section>`,account);
+    root.querySelector('[data-fk-solo-person]').addEventListener('change',e=>{fkContactSelection=e.currentTarget.value;fkRenderSolo();});
+    root.querySelector('[data-fk-solo-history]').addEventListener('click',()=>{fkContactHistory=!fkContactHistory;fkRenderSolo();});
+    root.querySelector('[data-fk-solo-post]').addEventListener('click',()=>fkOpenSoloPost(contacts));
+    root.querySelector('[data-fk-solo-book]').addEventListener('click',()=>fkOpenContactBook(null));
+    fkBindContactRows(root.querySelector('[data-fk-solo-list]'),null,book,fkRenderSolo);
+  }catch(e){if(here()&&loadNode.isConnected)loadNode.textContent=fkContactError(e);}
+}
+function fkContactFamilyPosts(panel){
+  if(!panel||!familyId||!me?.active||demo||fkContactSolo)return;
+  const group=familyId, here=fkContactContext(group);
+  fkContactRpc('list',group).then(book=>{
+    if(!panel.isConnected||!here())return;
+    const rows=book.posts.filter(p=>filter==='done'?p.state!=='open':p.state==='open'&&
+      (filter==='late'?p.due<fkBerlinDay():filter==='soon'?p.due>=fkBerlinDay()&&p.due<=day(29):
+       filter==='pay'?p.side==='pay':filter==='get'?p.side==='get':true));
+    if(!rows.length){panel.replaceChildren();return;}
+    panel.innerHTML=`<div class="section-head"><h2>Private Kontaktposten</h2></div><p class="small muted">Nur für dich sichtbar · nicht in den Familiensummen</p><div class="list">${fkContactRows(rows,book.contacts)}</div>`;
+    fkBindContactRows(panel,group,book,()=>fkContactFamilyPosts(panel));
+  }).catch(()=>{});
+}
+
+function fkInlineContact(slot,group,added,defaults=null,editId=null){
+  const here=fkContactContext(group);
+  const isEdit=!!editId, mailReadOnly=isEdit&&group!==null;
+  const box=document.createElement('fieldset');
+  box.className='stack fk-contact-fields';
+  box.innerHTML=`<legend>${isEdit?'Kontakt bearbeiten':group?'Kontakt einladen':'Kontakt anlegen'}</legend>
+    <label class="field">Name<input data-fk-cn maxlength="50" value="${esc(defaults?.name)}" autocomplete="off"></label>
+    <label class="field">E-Mail${group?'':' (optional)'}<input data-fk-ce type="email" maxlength="254" ${mailReadOnly?'readonly':''} value="${esc(defaults?.email)}" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+    <label class="field">IBAN (optional)<input data-fk-ci maxlength="48" value="${esc(defaults?.iban)}" autocomplete="off" autocapitalize="characters" spellcheck="false"></label>
+    <label class="field">Kontoinhaber (falls abweichend)<input data-fk-ch maxlength="70" value="${esc(defaults?.holder===defaults?.name?'':defaults?.holder)}" autocomplete="off"></label>
+    <p class="small muted">${group?(isEdit?'Die eingeladene Adresse bleibt gleich.':'Die Person erhält eine Einladung per E-Mail. Bis zum Beitritt ist sie ein Kontakt ohne Zugang.'):'Nur für dich sichtbar. Es wird keine Mail verschickt.'}</p>
+    <p class="form-error" role="status" data-fk-cn-note></p>
+    <div class="split"><button type="button" class="button primary" data-fk-cn-save>${group&&!isEdit?'Speichern & einladen':'Speichern'}</button><button type="button" class="button subtle" data-fk-cn-close>Schließen</button></div>`;
+  slot.replaceChildren(box);
+  const id=editId||uid(), save=box.querySelector('[data-fk-cn-save]'), close=box.querySelector('[data-fk-cn-close]');
+  const error=box.querySelector('[data-fk-cn-note]');
+  const live=()=>here()&&box.isConnected&&modal.open;
+  const value=k=>box.querySelector(`[data-fk-c${k}]`).value.trim();
+  close.addEventListener('click',()=>{if(!save.disabled)box.remove();});
+  save.addEventListener('click',async()=>{
+    if(save.disabled||fetching||!live())return;
+    const data={name:value('n'),email:value('e'),iban:value('i'),holder:value('h')};
+    if(!data.name||(group&&!isEdit&&!data.email)){error.textContent=group?'Gib Name und E-Mail ein.':'Gib einen Namen ein.';return;}
+    save.disabled=true; close.disabled=true; fetching=true;error.textContent='';
+    try{
+      const saved=await fkContactRpc(isEdit?'edit':'create',group,id,data);
+      let text=isEdit?'Kontakt aktualisiert.':'Kontakt gespeichert.';
+      if(group&&!isEdit&&!saved?.sent){
+        try {await fkSendContactInvite(id);text='Kontakt gespeichert · Einladung an Brevo übergeben.';}
+        catch(e){text='Kontakt gespeichert. '+fkContactError(e);}
+      }
+      if(!live())return;
+      box.remove();
+      added({id,name:data.name});
+      info(text);
+    }catch(e){if(live())error.textContent=fkContactError(e);}
+    finally{save.disabled=false;close.disabled=false;fetching=false;}
+  });
+  box.querySelector('[data-fk-cn]').focus();
+}
+async function fkSendContactInvite(id){
+  const {error}=await fkInviteDeadline(client.functions.invoke('familienkonto-kontakt-einladung',{body:{id}}),19000,'FK-CONTACT-MAIL');
+  if(error){
+    const detail=await error.context?.json?.().catch(()=>null);
+    throw Error(detail?.message||'Einladungsversand nicht bestätigt. Du kannst es in der Familienliste erneut versuchen.');
+  }
+}
+function fkAddToSelect(select,c,group){
+  const value='contact:'+c.id;
+  let opt=[...select.options].find(x=>x.value===value);
+  if(!opt){opt=new Option(c.name+(group?' · vorgemerkt':''),value);select.add(opt);}
+  return opt;
+}
+function fkBindContactPlus(form,group){
+  const select=form.elements.namedItem('person');
+  if(!select)return;
+  const label=select.closest('label');
+  if(!label)return;
+  const here=fkContactContext(group);
+  const current=()=>here()&&form.isConnected&&modal.open;
+  if(group!==null)fkContactRpc('list',group).then(book=>{
+    if(current())book.contacts.filter(c=>!c.linked&&!c.archived).forEach(c=>fkAddToSelect(select,c,group));
+  }).catch(()=>{});
+  if(group!==null&&me.role!=='admin') return;
+  const row=document.createElement('div'), slot=document.createElement('div');row.className='fk-contact-select-row';
+  label.before(row);row.append(label);
+  const add=fkPlus(group?'Familienkontakt hinzufügen':'Kontakt hinzufügen');row.append(add);row.after(slot);
+  add.addEventListener('click',()=>{
+    if(!current()||fetching)return;
+    if(slot.firstChild){if(fkMayLeaveDialog())slot.replaceChildren();return;}
+    fkInlineContact(slot,group,c=>{select.value=fkAddToSelect(select,c,group).value;select.dispatchEvent(new Event('change',{bubbles:true}));});
+  });
+  form.addEventListener('keydown',e=>{
+    if(e.key==='Enter'&&slot.contains(e.target)&&e.target.matches('input')){e.preventDefault();slot.querySelector('[data-fk-cn-save]')?.click();}
+  });
+}
+function fkEnhanceContactDialog(){
+  if(demo||!fkContactActor||!modal.open)return;
+  const form=modal.querySelector('form[data-form="new"]');
+  if(form&&!fkContactSolo&&familyId){
+    fkBindContactPlus(form,familyId);
+    return;
+  }
+  const roster=modal.querySelector('.fk-member-list[data-fk-family-roles]');
+  if(roster&&!fkContactSolo&&familyId)fkAttachContactRoster(roster,familyId);
+}
+function fkAttachContactRoster(roster,group){
+  const here=fkContactContext(group);
+  const panel=document.createElement('div');panel.className='stack fk-contact-roster';roster.append(panel);
+  const redraw=()=>{
+    void fkContactRpc('roster',group).then(rows=>{
+      if(!here()||!panel.isConnected||!modal.open)return;
+      panel.innerHTML=`${rows.length?'<h2>Vorgemerkt</h2>':''}<div class="stack" data-fk-roster-rows>
+        ${rows.map(c=>`<div class="person fk-family-role-row"><div class="fk-family-role-name"><strong>${esc(c.name)}</strong><br><span class="small muted">${c.expired?'Einladung abgelaufen':c.sent?'Eingeladen · Beitritt offen':'Vorgemerkt · Versand nicht bestätigt'}</span></div>
+          ${c.own&&me.role==='admin'?`<div class="fk-family-role-icons"><button type="button" class="button subtle fk-icon-button" data-fk-contact-mail="${esc(c.id)}" aria-label="Einladung senden" title="Einladung senden">${svg('<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m4 7 8 6 8-6"/>')}</button>
+          <button type="button" class="button subtle fk-icon-button" data-fk-contact-edit="${esc(c.id)}" aria-label="Kontakt verwalten" title="Kontakt verwalten">${svg('<path d="m4 16 10-10 4 4L8 20H4v-4Zm9-9 4 4"/>')}</button></div>`:''}</div>`).join('')}
+        </div><div data-fk-roster-add></div>`;
+      panel.querySelectorAll('[data-fk-contact-mail]').forEach(b=>b.addEventListener('click',async()=>{
+        if(fetching||b.disabled||!window.confirm('Einladung erneut an dieselbe Adresse senden? Der alte Link wird ungültig.'))return;
+        b.disabled=true;fetching=true;
+        try{await fkSendContactInvite(b.dataset.fkContactMail);if(panel.isConnected){info('Einladung an Brevo übergeben.');redraw();}}
+        catch(e){if(panel.isConnected)info(fkContactError(e));}
+        finally{b.disabled=false;fetching=false;}
+      }));
+      panel.querySelectorAll('[data-fk-contact-edit]').forEach(b=>b.addEventListener('click',()=>fkManageContact(group,b.dataset.fkContactEdit,openFamily)));
+      if(me.role==='admin'){
+        const holder=panel.querySelector('[data-fk-roster-add]'), plus=fkPlus('Familienkontakt hinzufügen');
+        const slot=document.createElement('div');holder.append(plus,slot);
+        plus.addEventListener('click',()=>{if(!fetching)fkInlineContact(slot,group,redraw);});
+      }
+    }).catch(()=>{if(panel.isConnected)panel.textContent='Vorgemerkte Kontakte konnten nicht geladen werden.';});
+  };
+  redraw();
+}
+async function fkOpenContactBook(group){
+  const here=fkContactContext(group);
+  if(!here())return;
+  show('Kontakte','<div class="stack" data-fk-solo-book-panel></div>');
+  const panel=modal.querySelector('[data-fk-solo-book-panel]');
+  const redraw=async()=>{
+    try{
+      const book=await fkContactRpc('list',group);
+      if(!here()||!panel.isConnected)return;
+      panel.innerHTML=`<div class="list">${book.contacts.filter(c=>!c.archived).map(c=>
+        `<button type="button" class="button subtle fk-settings-row" data-fk-contact-edit="${esc(c.id)}"><span>${esc(c.name)}</span>${chevron}</button>`).join('')||'<p class="small muted">Noch keine Kontakte.</p>'}</div>`;
+      const plus=fkPlus('Kontakt hinzufügen'), slot=document.createElement('div');panel.append(plus,slot);
+      plus.addEventListener('click',()=>{if(!fetching)fkInlineContact(slot,group,()=>{void redraw();void fkRenderSolo();});});
+      panel.querySelectorAll('[data-fk-contact-edit]').forEach(b=>b.addEventListener('click',()=>fkManageContact(group,b.dataset.fkContactEdit,()=>fkOpenContactBook(group))));
+    }catch(e){if(panel.isConnected)panel.textContent=fkContactError(e);}
+  };
+  await redraw();
+}
+async function fkManageContact(group,id,back){
+  const here=fkContactContext(group);
+  if(!here()||fetching)return;
+  show('Kontakt verwalten','<div class="stack" data-fk-manage-contact><p class="small muted">Wird geladen …</p></div>');
+  const panel=modal.querySelector('[data-fk-manage-contact]');
+  try{
+    const c=await fkContactRpc('details',group,id);
+    if(!here()||!panel.isConnected||!modal.open)return;
+    const slot=document.createElement('div'), archive=document.createElement('button');
+    archive.type='button';archive.className='button subtle danger';archive.textContent='Kontakt archivieren';
+    panel.replaceChildren(slot,archive);
+    fkInlineContact(slot,group,()=>{back();if(group===null)void fkRenderSolo();},c,id);
+    archive.addEventListener('click',async()=>{
+      if(fetching||!window.confirm('Kontakt archivieren? Alte Posten bleiben im Verlauf. Eine offene Einladung wird ungültig.'))return;
+      fetching=true;archive.disabled=true;
+      try{await fkContactRpc('archive',group,id);if(here()&&panel.isConnected){back();if(group===null)void fkRenderSolo();info('Kontakt archiviert.');}}
+      catch(e){if(panel.isConnected)info(fkContactError(e));}
+      finally{fetching=false;archive.disabled=false;}
+    });
+  }catch(e){if(panel.isConnected)panel.textContent=fkContactError(e);}
+}
+function fkOpenSoloPost(contacts){
+  show('Neuer Posten',`<form class="stack" data-fk-solo-form data-request="${uid()}">
+    <label class="field">Richtung<select name="side"><option value="pay">Ich zahle</option><option value="get">Ich bekomme</option></select></label>
+    <label class="field">Kontakt<select name="person" required><option value="">Kontakt wählen</option>${contacts.map(c=>
+      `<option value="contact:${esc(c.id)}" ${fkContactSelection===c.id||contacts.length===1?'selected':''}>${esc(c.name)}</option>`).join('')}</select></label>
+    ${fkFields()}<label class="field">Wiederholung<select name="cadence"><option value="once">Einmalig</option><option value="month">Monatlich</option><option value="year">Jährlich</option></select></label>
+    <label class="field" data-fk-solo-count hidden>Termine<input name="instances" type="number" min="2" max="24" value="2" disabled required></label>
+    <p class="form-error" role="alert"></p><button class="button primary" type="submit">Posten speichern</button></form>`);
+  const form=modal.querySelector('form[data-fk-solo-form]');
+  fkBindContactPlus(form,null);
+  form.elements.cadence.addEventListener('change',()=>{
+    const mode=form.elements.cadence.value, count=form.elements.instances;
+    count.disabled=mode==='once';count.max=mode==='year'?10:24;
+    count.closest('label').hidden=count.disabled;
+    if(+count.value>+count.max)count.value=count.max;
+  });
+}
+modal.addEventListener('submit',event=>{
+  const form=event.target;
+  const solo=!!form.matches?.('[data-fk-solo-form]');
+  if(!solo && !form.matches?.('form[data-form="new"]'))return;
+  const person=form.elements.namedItem('person')?.value||'';
+  if(!solo&&!person.startsWith('contact:'))return;
+  event.preventDefault();event.stopImmediatePropagation();
+  if(fetching||!person.startsWith('contact:'))return;
+  const group=solo?null:familyId;
+  const here=fkContactContext(group), submit=event.submitter||form.querySelector('[type="submit"]');
+  const live=()=>here()&&form.isConnected&&modal.open;
+  if(!live())return;
+  const notice=form.querySelector('.form-error');
+  if(!solo&&form.hasAttribute('data-fk-file-selected')){
+    if(notice)notice.textContent='Anhänge gehen nur bei echten Familienmitgliedern. Entferne den Anhang oder wähle ein Mitglied.';
+    return;
+  }
+  void (async()=>{
+    fetching=true;if(submit)submit.disabled=true;
+    try{
+      const data=new FormData(form);
+      const cadence=String(data.get('cadence')||'once');
+      const count=cadence==='once'?1:Number(data.get('instances')??data.get('count'));
+      form.dataset.request ||= uid();
+      await fkContactRpc('post',group,person.slice(8),{request:form.dataset.request,
+        title:data.get('title'),side:data.get('side'),amount:cents(data.get('amount')),due:data.get('due'),cadence,count});
+      if(!live())return;
+      modal.close();info('Privater Kontaktposten gespeichert.');
+      if(solo)void fkRenderSolo();else fkContactFamilyPosts(root.querySelector('[data-fk-family-contact-posts]'));
+    }catch(e){if(live()&&notice)notice.textContent=fkContactError(e);}
+    finally{fetching=false;if(submit)submit.disabled=false;}
+  })();
+},true);
+function fkOpenContactPost(group,c,p,refresh){
+  const here=fkContactContext(group);
+  if(!here())return;
+  const isOpen=p.state==='open', out=p.side==='pay';
+  show(p.title,`<div class="stack" data-fk-contact-detail><p class="small muted">${out?'An':'Von'} ${esc(c.name)} · ${shortDay(p.due)}${group?' · Privater Kontaktposten':''}</p>
+    <div class="panel fk-payment-summary"><strong class="sum">${money(p.amount)}</strong><span class="small muted">${isOpen?'Offen':p.state==='paid'?'Manuell erfasst':'Storniert'}</span></div>
+    ${isOpen?`<div class="fk-payment-actions">${out?'<button type="button" class="button primary" data-fk-contact-qr>Mit GiroCode zahlen</button>':''}
+      <button type="button" class="button subtle" data-fk-contact-update="paid">${out?'Schon überwiesen?':'Schon erhalten?'}</button>
+      <details class="fk-payment-more"><summary>Weitere Optionen</summary><div class="stack">
+        <button type="button" class="button subtle danger" data-fk-contact-update="cancelled">Posten stornieren</button>
+        ${p.series_id?'<button type="button" class="button subtle danger" data-fk-contact-update="cancel-series">Künftige Serientermine stornieren</button>':''}
+      </div></details></div>`:''}<div data-fk-contact-qr-panel></div><p class="form-error" role="status"></p></div>`);
+  const panel=modal.querySelector('[data-fk-contact-detail]'), note=panel.querySelector('[role="status"]');
+  const live=()=>here()&&panel.isConnected&&modal.open;
+  panel.querySelectorAll('[data-fk-contact-update]').forEach(b=>b.addEventListener('click',async()=>{
+    const action=b.dataset.fkContactUpdate;
+    const question=action==='paid'?(out?'Hast du den ganzen Betrag überwiesen?':'Ist der ganze Betrag eingegangen?'):
+      action==='cancel-series'?'Alle offenen Serientermine ab morgen stornieren?':'Diesen Kontaktposten stornieren?';
+    if(fetching||!live()||!window.confirm(question))return;
+    b.disabled=true;fetching=true;
+    try{
+      const result=await fkContactRpc(action,group,p.id,{scope:'future'});
+      if(live()){modal.close();info(action==='cancel-series'?`${result} Termine storniert.`:action==='paid'?'Manuell erfasst.':'Posten storniert.');refresh();}
+    }catch(e){if(live())note.textContent=fkContactError(e);}
+    finally{b.disabled=false;fetching=false;}
+  }));
+  panel.querySelector('[data-fk-contact-qr]')?.addEventListener('click',async e=>{
+    const button=e.currentTarget;
+    if(button.disabled||fetching||!live())return;
+    button.disabled=true;
+    try{
+      const bank=await fkContactRpc('bank',group,p.id);
+      if(!live())return;
+      const qr=panel.querySelector('[data-fk-contact-qr-panel]');
+      if(!bank){qr.textContent='Keine IBAN gespeichert. Hinterlege sie im Kontakt, um einen GiroCode zu erstellen.';return;}
+      qr.innerHTML=`<div class="panel stack fk-contact-bank"><strong>Manuell erfasste Bankverbindung</strong><p>${esc(bank.holder)} · ${esc(bank.iban.match(/.{1,4}/g).join(' '))}</p>
+        <p class="small muted">Gleiche Empfänger und IBAN direkt mit der Person ab. Gib die Überweisung nur in deiner Banking-App frei.</p>
+        <button type="button" class="button subtle" data-fk-contact-verified>Abgeglichen · GiroCode anzeigen</button></div>`;
+      qr.querySelector('[data-fk-contact-verified]').addEventListener('click',async event=>{
+        const confirm=event.currentTarget; if(confirm.disabled||!live())return;
+        confirm.disabled=true;
+        try{
+          const fresh=await fkContactRpc('bank',group,p.id);
+          if(!live()||!confirm.isConnected)return;
+          if(!fresh||['holder','iban','amount','purpose'].some(k=>fresh[k]!==bank[k])){
+            qr.textContent='Die Daten haben sich geändert. Öffne den GiroCode erneut.';return;
+          }
+          const base=['BCD','002','1','SCT','',bank.holder,bank.iban,`EUR${Math.floor(bank.amount/100)}.${pad(bank.amount%100)}`,'',''];
+          let ref='';for(const ch of bank.purpose){
+            const next=ref+ch;
+            if(new TextEncoder().encode([...base,next].join('\n')).length>331)break;
+            ref=next;
+          }
+          const url=fkBankQrImage([...base,ref].join('\n'));
+          const img=document.createElement('img');img.src=url;img.alt='GiroCode';img.className='fk-contact-qr';
+          const save=document.createElement('a');save.className='button primary';save.href=url;save.download='familienkonto-girocode.png';save.textContent='GiroCode speichern';
+          confirm.replaceWith(img,save);
+        }catch{if(live())note.textContent='GiroCode konnte nicht erstellt werden.';}
+        finally{confirm.disabled=false;}
+      });
+    }catch(e2){if(live())note.textContent=fkContactError(e2);}
+    finally{button.disabled=false;}
   });
 }

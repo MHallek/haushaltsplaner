@@ -236,3 +236,41 @@ body.fk-glow-ready::before {
 .fk-family-role-icons .fk-family-action-remove { color: #ff858e; }
 .fk-family-role-icons .fk-family-action-restore { color: var(--mint); }
 [data-fk-family-role-status]:not(:empty) { margin-top: 10px; }
+
+/* Familienkonto: Einzelbereich und vorgemerkte Kontakte */
+.fk-space-head { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.fk-space-brand { display: flex; align-items: center; min-width: 0; gap: 8px; }
+.fk-space-brand img, .fk-space-head .fk-space-switch { flex: none; }
+.fk-space-brand strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fk-space-head .fk-space-switch { background: transparent; }
+.fk-contact-select-row { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: end; gap: 8px; }
+.fk-contact-select-row > label { min-width: 0; }
+.fk-contact-plus { min-height: 44px; }
+.fk-contact-fields { margin: 0; min-width: 0; border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px 12px; }
+.fk-contact-fields legend { padding-inline: 5px; font-weight: 650; }
+.fk-contact-roster { border-top: 1px solid var(--line); padding-top: 10px; }
+.fk-contact-roster:empty, [data-fk-family-contact-posts]:empty, [data-fk-solo-count][hidden] { display: none; }
+[data-fk-family-contact-posts] > .list, .fk-contact-book-button { margin-top: 9px; }
+.fk-contact-toolbar label { flex: 1; min-width: 0; }
+.fk-contact-toolbar select { text-overflow: ellipsis; }
+.fk-contact-qr { display: block; width: 100%; max-width: 250px; height: auto; margin-inline: auto; }
+.fk-contact-bank { border-color: #f7c76a; overflow-wrap: anywhere; }
+/* Familienkonto: kompaktes Datumsfeld auf Smartphones */
+@media (max-width: 480px) {
+  .split:has(> .field > input[type="date"][name="due"]) {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 10.75rem);
+  }
+  .field:has(> input[type="date"][name="due"]) { min-width: 0; }
+  .field > input[type="date"][name="due"] {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 10.75rem;
+    min-width: 0;
+    padding-inline: 7px;
+  }
+  .field > input[type="date"][name="due"]::-webkit-date-and-time-value { text-align: left; }
+}
+@media (max-width: 350px) {
+  .split:has(> .field > input[type="date"][name="due"]) { grid-template-columns: minmax(0, 1fr); }
+}
