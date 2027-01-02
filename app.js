@@ -26,15 +26,15 @@ let client, generation=0, fetching=false, email='', timeout, filter='all', me=nu
 let fkDrafts = []; const demoDrafts = [];
 const demoPeople = [{id:'you',name:'Marvin',role:'admin',active:true},{id:'mom',name:'Mama',role:'member',active:true},{id:'dad',name:'Papa',role:'member',active:true}];
 const sample = (id,title,payer,recipient,amount,offset, extra={}) => ({id,title,payer,recipient,amount,due:day(offset),created_by:payer,cancelled:false,series_id:null,fk_payments:[],...extra});
-const demoPosts = [sample('p1','Autoversicherung','you','mom',24000,-3,{series_id:'sample'}),sample('p2','Amazon Prime','mom','you',4500,10,{series_id:'sample'}),sample('p3','Familieneinkauf','dad','you',3600,6,{fk_payments:[{id:'initial',status:'confirmed',amount:1200}]}),sample('p4','Streaming-Abo','you','dad',1299,21,{series_id:'sample'}),sample('p5','Kinokarten','you','dad',1800,-12,{fk_payments:[{id:'already',amount:1800,status:'confirmed'}]}),sample('p6','Blumen','mom','dad',1500,5)];
-const name = id => members.find(x=>x.id===id)?.name || 'Familienmitglied';
+const demoPosts = [sample('p1','Autoversicherung','you','mom',24000,-3,{series_id:'sample'}),sample('p2','Amazon Prime','mom','you',4500,10,{series_id:'sample'}),sample('p3','Gemeinsamer Einkauf','dad','you',3600,6,{fk_payments:[{id:'initial',status:'confirmed',amount:1200}]}),sample('p4','Streaming-Abo','you','dad',1299,21,{series_id:'sample'}),sample('p5','Kinokarten','you','dad',1800,-12,{fk_payments:[{id:'already',amount:1800,status:'confirmed'}]}),sample('p6','Blumen','mom','dad',1500,5)];
+const name = id => members.find(x=>x.id===id)?.name || 'Gruppenmitglied';
 const mine = p => p.payer===me?.id;
 const direction = p => mine(p)?`Du → ${name(p.recipient)}`:`${name(p.payer)} → Du`;
 const btn = (label,action,cls='subtle',more='') => `<button type="button" class="button ${cls}" data-do="${action}" ${more}>${label}</button>`;
 const svg = body => `<svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
 const personIcon = svg('<circle cx="12" cy="8" r="3.4"/><path d="M5 20v-1.5a7 7 0 0 1 14 0V20"/>');
 const closeIcon = svg('<path d="m6 6 12 12M18 6 6 18"/>');
-let familyName=demo?'Beispielfamilie':undefined, accountEmail='', familyId=null, families=[];
+let familyName=demo?'Beispielgruppe':undefined, accountEmail='', familyId=null, families=[];
 let inviteToken=readInvitation();
 function clearMailCallback(){
   const part=new URLSearchParams(location.hash.slice(1));
@@ -53,7 +53,7 @@ const head = action => fkSpaceHead(action);
 const shell = (content, action='') => `<main class="shell">${head(action)}${content}</main>`;
 const info = (message='') => { toast.textContent=message; clearTimeout(timeout); if(message) timeout=setTimeout(()=>toast.textContent='',4500); };
 function message(error){
-  if(error?.code==='P0001') return error.message;
+  if(error?.code==='P0001') return fkUiCopy(error.message);
   return 'Das hat nicht geklappt. Prüfe deine Verbindung oder lade die Übersicht neu.';
 }
 function show(title,body,{variant='',leading='',headerActions='',afterBack='',back='close'}={}) {
@@ -63,7 +63,16 @@ function show(title,body,{variant='',leading='',headerActions='',afterBack='',ba
   modal.scrollTop=0;
   if(!modal.open) modal.showModal();
   else modal.querySelector('#dialog-title')?.focus();
-  fkEnhanceContactDialog();
+fkEnhanceContactDialog();
+  if(!demo && fkContactActor && !inviteToken){
+    const create=modal.querySelector('form[data-form="family-create"]');
+    if(create && !create.elements.namedItem('group_type'))create.querySelector('.form-error').before(fkGroupKindField());
+    if(variant==='account' && fkContactSolo && me?.active && !modal.querySelector('[data-do="fk-solo-book"]')){
+      const area=modal.querySelector('.fk-account-actions');
+      if(area)area.insertAdjacentHTML('beforeend',settingsRow('Private Personen verwalten','','fk-solo-book'));
+    }
+  }
+  fkMarkRequiredLabels(modal);
 }
 // Ein Klick zählt nur, wenn er außerhalb beginnt und endet (auch auf Mobilgeräten).
 // Familienkonto: Navigation und schlankes Admin-Menue
@@ -137,9 +146,9 @@ function render() {
     if (!me?.active) return;
 
     const people = members.filter(m => m.id !== me.id && (m.active || posts.some(p => fkOther(p) === m.id)));
-    if (!people.some(m => m.id === fkPerson)) fkPerson = '';
+    if (!fkPerson.startsWith('contact:') && !people.some(m => m.id === fkPerson)) fkPerson = '';
     const single = people.length === 1 ? people[0] : null;
-    const selected = single?.id || fkPerson;
+    const selected = fkPerson || single?.id || '';
     const own = posts.filter(p => !selected || fkOther(p) === selected);
     const sorted = own.filter(p => !finished(p))
       .sort((a, b) => a.due.localeCompare(b.due) || a.id.localeCompare(b.id));
@@ -165,20 +174,17 @@ function render() {
       filter === 'late' ? late : filter === 'soon' ? open.filter(p => p.due >= today && p.due <= day(29)) :
       filter === 'pay' ? pay : filter === 'get' ? get : open;
 
-    const personControl = single
-      ? `<span class="fk-single-person" title="${esc(single.name)}">${esc(single.name)}</span>`
-      : people.length ? `<label class="field fk-compact-person">
-          <span class="sr-only">Nach Person filtern</span>
-          <select data-fk-person><option value="">Alle</option>${people.map(m =>
-            `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('')}</select>
-        </label>` : '';
+    const personControl=`<label class="field fk-compact-person"><span class="sr-only">Nach Person filtern</span>
+        <select data-fk-person><option value="">${esc(single?.name||'Alle')}</option>${people.map(m=>
+          `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('')}</select></label>`;
+
 
     root.innerHTML = shell(`<h1 class="sr-only">Zahlungsübersicht</h1>
-      <section class="tiles" aria-label="Offene Beträge">${tile(pay.filter(p => p.due <= today),true)}${tile(get.filter(p => p.due <= today),false)}</section>
+      <section class="tiles" aria-label="Offene Beträge" data-fk-group-shared>${tile(pay.filter(p => p.due <= today),true)}${tile(get.filter(p => p.due <= today),false)}</section>
       ${late.length ? `<p class="small fk-late-count">${late.length} überfällig · ${money(fkTotal(late))} offen</p>` : ''}
       <section class="section" aria-label="${filter==='done'?'Erledigt und storniert':'Zahlungsposten'}">
-        <div class="fk-post-toolbar">
-          ${personControl}
+        <div class="fk-post-toolbar fk-compact-actions">
+          ${personControl}<span data-fk-group-add hidden></span>
           <label class="field fk-compact-filter">
             <span class="sr-only">Posten filtern</span>
             <select data-fk-filter>${filters.map(([key,text]) =>
@@ -186,7 +192,7 @@ function render() {
           </label>
           ${btn('+ Posten','fk-new-menu','primary','aria-haspopup="dialog"')}
         </div>
-        <div class="list">${view.length?fkOverviewCards(view,today):'<p class="panel empty muted">Keine passenden Posten.</p>'}</div>
+        <div class="list" ${selected.startsWith('contact:')?'hidden':''}>${view.length?fkOverviewCards(view,today):'<p class="panel empty muted">Keine passenden Posten.</p>'}</div>
       </section>
       ${fkBulkCards(posts.filter(p => pending(p)?.bulk_id))}
       ${individualWaiting.length && filter!=='done' ? `<section class="section" aria-label="Wartet auf Bestätigung">
@@ -198,6 +204,7 @@ function render() {
       ${demo?'<footer class="small muted fk-dash-footer">Beispieldaten · Änderungen gehen beim Neuladen verloren.</footer>':''}`,
       btn(personIcon,'account','subtle fk-icon-button','aria-label="Konto und Einstellungen" aria-haspopup="dialog"'));
 
+    fkAddGroupToolbar();
     fkContactFamilyPosts(root.querySelector('[data-fk-family-contact-posts]'));
     const postSelect = root.querySelector('[data-fk-filter]');
     postSelect.addEventListener('change', () => {
@@ -742,7 +749,7 @@ function fkSplitShares(form){
   const total = cents(form.elements.amount.value);
   const rows = [...form.querySelectorAll('[data-fk-share]')];
   const chosen = rows.filter(r=>r.querySelector('input[type="checkbox"]').checked);
-  if(!chosen.length) throw Error('Wähle mindestens ein Familienmitglied aus.');
+  if(!chosen.length) throw Error('Wähle mindestens ein Gruppenmitglied aus.');
   if(chosen.length>20) throw Error('Wähle höchstens 20 weitere Personen aus.');
   const ids = [me.id,...chosen.map(r=>r.dataset.fkShare)].sort();
   const result = Object.create(null);
@@ -869,7 +876,7 @@ function fkPostTools(p){
 async function fkCopyTool(id,button){
   const p=posts.find(x=>x.id===id);
   if(!p||finished(p)||pending(p)||button.disabled) return;
-  const text = `Hi! Für „${p.title}“ sind noch ${money(available(p))} offen (fällig seit ${fullDay(p.due)}). Schau bei Gelegenheit ins Familienkonto: ${location.origin}${location.pathname}`;
+  const text = `Hi! Für „${p.title}“ sind noch ${money(available(p))} offen (fällig seit ${fullDay(p.due)}). Schau bei Gelegenheit ins Zahlungskonto: ${location.origin}${location.pathname}`;
   button.disabled=true;
   try{
     await fkInviteDeadline(navigator.clipboard.writeText(text),2000,'FK-KOPIEREN');
@@ -983,7 +990,7 @@ function fkOverviewCards(rows, today) {
 
 // Familienkonto: Zahlungsverlauf mit Notizen und Richtungs-Glow
 function fkPaymentNoteField() {
-  return `<label class="field fk-payment-note-field">Notiz an die andere Person (optional)
+  return `<label class="field fk-payment-note-field">Notiz an die andere Person
     <textarea name="payment_note" rows="2" maxlength="300" placeholder="z. B. Gerade per Echtzeitüberweisung gesendet"></textarea>
   </label>`;
 }
@@ -1008,7 +1015,7 @@ function openNew(back='close'){
   const choices=members.filter(x=>x.active&&x.id!==me.id);
   show('Neuer Posten',`<form class="stack" data-form="new">
     <label class="field">Richtung<select name="side"><option value="pay">Ich zahle</option><option value="get">Ich bekomme</option></select></label>
-    <label class="field">Familienmitglied<select name="person"><option value="">Später zuteilen</option>${choices.map(x=>`<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</select></label>
+    <label class="field">Gruppenmitglied<select name="person"><option value="">Später zuteilen</option>${choices.map(x=>`<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</select></label>
     <label class="field">Wofür?<input required maxlength="80" name="title" placeholder="z. B. Autoversicherung"></label>
     <div class="split"><label class="field">Betrag in Euro<input required name="amount" inputmode="decimal" maxlength="10" placeholder="0,00"></label><label class="field">Fällig am<input required name="due" type="date" value="${day()}" min="1900-01-01" max="2099-12-31"></label></div>
     <label class="field">Wiederholung<select name="cadence"><option value="once">Einmalig</option><option value="month">Monatlich</option><option value="year">Jährlich</option></select></label>
@@ -1091,7 +1098,7 @@ function openAccount(){
   if(!me?.active)return;
   const role=me.role==='admin'?'Admin':'Mitglied';
   const profile=`<button id="dialog-title" type="button" class="button fk-account-profile" data-do="profile" aria-label="${esc(me.name)} · ${role} · Kontoeinstellungen"><span class="fk-account-avatar">${personIcon}</span><span><strong>${esc(me.name)}</strong><span class="small muted">${role}</span></span></button>`;
-  const familyEntry=demo?settingsRow(familyName,'Familienmitglieder','family'):settingsRow('Familien',familyName||'','families');
+  const familyEntry=demo?settingsRow(familyName,'Gruppenmitglieder','family'):settingsRow('Gruppen',familyName||'','families');
   show('',`<div class="fk-account-actions">${familyEntry}${fkAppMenu()}</div>
     ${demo?`<label class="field">Demo-Person wechseln<select id="demo-user">${demoPeople.filter(x=>x.active).map(x=>`<option ${x.id===me.id?'selected':''} value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</select></label>`:btn('Abmelden','logout','subtle danger fk-menu-item')}`,{variant:'account',leading:profile});
   modal.querySelector('#demo-user')?.addEventListener('change',e=>{ modal.close(); demoLoad(e.target.value); });
@@ -1100,9 +1107,9 @@ function canCreateFamily(){return !demo&&families.some(f=>f.role==='admin');}
 function openFamilies(){
   if(!me?.active)return;
   if(demo)return openFamily();
-  const rows=families.map(f=>settingsRow(f.name,f.id===familyId?'Aktive Familie':'',`family-switch:${f.id}`)).join('');
-  const add=canCreateFamily()?btn('＋ Familie erstellen','family-create','primary'):'';
-  show('Familien',`<div class="fk-account-actions">${rows}</div>${add}`,{back:'account'});
+  const rows=families.map(f=>settingsRow(f.name,f.id===familyId?'Aktive Gruppe':'',`family-switch:${f.id}`)).join('');
+  const add=canCreateFamily()?btn('＋ Gruppe erstellen','family-create','primary'):'';
+  show('Gruppen',`<div class="fk-account-actions">${rows}</div>${add}`,{back:'account'});
 }
 // Familienkonto: Familienleitung und Nachfolge
 
@@ -1110,7 +1117,7 @@ function fkOpenDemoFamily(){
   if(!me?.active)return;
   const admin=me.role==='admin';
   const invite=admin&&!demo&&familyName?btn(linkIcon,'invite','subtle fk-icon-button','aria-label="Einladungslink kopieren" title="Einladungslink kopieren"'):'';
-  show(familyName||'Familienmitglieder',`<div class="fk-member-list" aria-label="Familienmitglieder">${members.map(x=>`<div class="person"><span><strong>${esc(x.name)}</strong><br><span class="small muted">${x.role==='admin'?'Admin':'Mitglied'}${x.id===me.id?' · Du':''}${x.active?'':' · Gesperrt'}</span></span>${admin&&x.role==='member'&&x.id!==me.id?btn(x.active?'Sperren':'Freigeben',`member:${esc(x.id)}`):''}</div>`).join('')}</div>`,{headerActions:invite,back:demo?'account':'families'});
+  show(familyName||'Gruppenmitglieder',`<div class="fk-member-list" aria-label="Gruppenmitglieder">${members.map(x=>`<div class="person"><span><strong>${esc(x.name)}</strong><br><span class="small muted">${x.role==='admin'?'Admin':'Mitglied'}${x.id===me.id?' · Du':''}${x.active?'':' · Gesperrt'}</span></span>${admin&&x.role==='member'&&x.id!==me.id?btn(x.active?'Sperren':'Freigeben',`member:${esc(x.id)}`):''}</div>`).join('')}</div>`,{headerActions:invite,back:demo?'account':'families'});
 }
 
 function openFamily() {
@@ -1118,7 +1125,7 @@ function openFamily() {
   if (demo) return fkOpenDemoFamily();
   const actor = me.id, group = familyId;
   if (!group) return;
-  const title = familyName || 'Familienmitglieder';
+  const title = familyName || 'Gruppenmitglieder';
   const here = el => modal.open && el?.isConnected && me?.id === actor && familyId === group;
   show(title, '<div class="stack" data-fk-family-roles><p class="small muted" role="status">Mitglieder werden geladen …</p></div>', {back:'families'});
   const loading = modal.querySelector('[data-fk-family-roles]');
@@ -1132,7 +1139,7 @@ function openFamily() {
       if (!here(loading)) return;
       const self = Array.isArray(roster) ? roster.find(x => x.id === actor && x.active) : null;
       if (!self) {
-        loading.textContent = 'Du hast keinen aktiven Zugang zu dieser Familie.';
+        loading.textContent = 'Du hast keinen aktiven Zugang zu dieser Gruppe.';
         await reload();
         return;
       }
@@ -1140,7 +1147,7 @@ function openFamily() {
       me = {...me, role:self.rank >= 1 ? 'admin' : 'member'};
       const invite = self.rank >= 1 ? btn(linkIcon,'invite','subtle fk-icon-button',
         'aria-label="Einladungslink kopieren" title="Einladungslink kopieren"') : '';
-      show(title, `<div class="fk-member-list" aria-label="Familienmitglieder" data-fk-family-roles>
+      show(title, `<div class="fk-member-list" aria-label="Gruppenmitglieder" data-fk-family-roles>
         ${roster.map(x => fkFamilyRoleRow(x,actor,leadership)).join('')}
         <p class="form-error" role="status" data-fk-family-role-status></p>
       </div>`, {headerActions:invite,back:'families'});
@@ -1148,23 +1155,23 @@ function openFamily() {
     } catch (error) {
       if (!here(loading)) return;
       loading.textContent = error?.code === 'PGRST202'
-        ? 'Das Supabase-Update für Familienrollen fehlt.' : 'Mitglieder konnten nicht geladen werden.';
+        ? 'Das Supabase-Update für Gruppenrollen fehlt.' : 'Mitglieder konnten nicht geladen werden.';
     }
   })();
 }
 
 function fkFamilyRoleSpec(action) {
   return ({
-    admin: ['Zum Familienadmin machen', '<path d="m12 2 8 4v6c0 4-3 7-8 10-5-3-8-6-8-10V6l8-4Z"/><path d="M12 8v8m-4-4h8"/>'],
-    transfer: ['Familienleitung übergeben', '<path d="m3 7 5 4 4-6 4 6 5-4-2 12H5L3 7Z"/>'],
+    admin: ['Zum Gruppenadmin machen', '<path d="m12 2 8 4v6c0 4-3 7-8 10-5-3-8-6-8-10V6l8-4Z"/><path d="M12 8v8m-4-4h8"/>'],
+    transfer: ['Gruppenleitung übergeben', '<path d="m3 7 5 4 4-6 4 6 5-4-2 12H5L3 7Z"/>'],
     member: ['Adminrechte entfernen', '<path d="m12 2 8 4v6c0 4-3 7-8 10-5-3-8-6-8-10V6l8-4Z"/><path d="M8 12h8"/>'],
-    remove: ['Aus der Familie entfernen', '<circle cx="8" cy="8" r="3"/><path d="M2 20v-1a6 6 0 0 1 12 0v1m3-9h5"/>'],
-    restore: ['Familienzugang wiederherstellen', '<circle cx="8" cy="8" r="3"/><path d="M2 20v-1a6 6 0 0 1 12 0v1m3-9h5m-2.5-2.5v5"/>']
+    remove: ['Aus der Gruppe entfernen', '<circle cx="8" cy="8" r="3"/><path d="M2 20v-1a6 6 0 0 1 12 0v1m3-9h5"/>'],
+    restore: ['Gruppenzugang wiederherstellen', '<circle cx="8" cy="8" r="3"/><path d="M2 20v-1a6 6 0 0 1 12 0v1m3-9h5m-2.5-2.5v5"/>']
   })[action];
 }
 
 function fkFamilyRoleRow(x,actor,leadership) {
-  const label = ['Mitglied','Familienadmin','Super-Familienadmin'][x.rank] || 'Mitglied';
+  const label = ['Mitglied','Gruppenadmin','Gruppenleitung'][x.rank] || 'Mitglied';
   const succession = x.id === leadership?.leader && (leadership.can_propose || leadership.round)
     ? `<button type="button" class="button subtle fk-icon-button fk-family-action-transfer" data-fk-family-succession
       aria-label="Nachfolge ansehen" title="Nachfolge ansehen">${svg('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>')}</button>` : '';
@@ -1196,9 +1203,9 @@ function fkBindFamilyRoles(panel,roster,group,here,leadership) {
     const action = button.dataset.fkFamilyAction;
     if (!user?.actions.includes(action)) return;
     const [label] = fkFamilyRoleSpec(action);
-    const question = `${user.name} · ${familyName || 'Diese Familie'}\n${label}?` +
-      (action === 'remove' ? '\n\nKonto, Zahlungsverlauf und andere Familien bleiben erhalten.' :
-       action === 'transfer' ? '\n\nDiese Person erhält die einzige Krone. Du bleibst Familienadmin.' : '');
+    const question = `${user.name} · ${familyName || 'Diese Gruppe'}\n${label}?` +
+      (action === 'remove' ? '\n\nKonto, Zahlungsverlauf und andere Gruppen bleiben erhalten.' :
+       action === 'transfer' ? '\n\nDiese Person erhält die einzige Krone. Du bleibst Gruppenadmin.' : '');
     if (!window.confirm(question) || !here(panel)) return;
     busy = true;
     controls.forEach(b => b.disabled = true);
@@ -1210,12 +1217,12 @@ function fkBindFamilyRoles(panel,roster,group,here,leadership) {
       await reload();
       if (here(panel)) {
         openFamily();
-        info(action === 'remove' ? 'Aus der Familie entfernt.' :
-          action === 'restore' ? 'Familienzugang wiederhergestellt.' : 'Familienrolle geändert.');
+        info(action === 'remove' ? 'Aus der Gruppe entfernt.' :
+          action === 'restore' ? 'Gruppenzugang wiederhergestellt.' : 'Gruppenrolle geändert.');
       }
     } catch (error) {
       if (here(panel)) note.textContent = error?.code === 'FK-FAMILY-MANAGE'
-        ? 'Keine Antwort erhalten. Öffne die Familienansicht erneut und prüfe den Stand.' : message(error);
+        ? 'Keine Antwort erhalten. Öffne die Gruppenansicht erneut und prüfe den Stand.' : message(error);
     } finally {
       busy = false;
       controls.forEach(b => b.disabled = false);
@@ -1225,14 +1232,14 @@ function fkBindFamilyRoles(panel,roster,group,here,leadership) {
 
 function fkOpenSuccession(roster,group,status,here){
   const v=status.round;
-  const leader=roster.find(x=>x.id===status.leader)?.name || 'Die Familienleitung';
-  const candidate=roster.find(x=>x.id===v?.nominee)?.name || 'Familienmitglied';
+  const leader=roster.find(x=>x.id===status.leader)?.name || 'Die Gruppenleitung';
+  const candidate=roster.find(x=>x.id===v?.nominee)?.name || 'Gruppenmitglied';
   const action=(key,label,cls='subtle')=>`<button type="button" class="button ${cls}" data-fk-succession-action="${key}">${label}</button>`;
   const view=v ? `<strong>Vorgeschlagen: ${esc(candidate)}</strong>
-    <p class="small muted">${v.count} von ${v.required} Familienadmins haben zugestimmt.</p>
-    <p class="small muted">${v.deadline ? `Frist bis ${esc(new Date(v.deadline).toLocaleString('de-DE',{dateStyle:'medium',timeStyle:'short',timeZone:'Europe/Berlin'}))} (Berliner Zeit). Ein erneuter Login der Familienleitung stoppt die Übergabe.` :
+    <p class="small muted">${v.count} von ${v.required} Gruppenadmins haben zugestimmt.</p>
+    <p class="small muted">${v.deadline ? `Frist bis ${esc(new Date(v.deadline).toLocaleString('de-DE',{dateStyle:'medium',timeStyle:'short',timeZone:'Europe/Berlin'}))} (Berliner Zeit). Ein erneuter Login der Gruppenleitung stoppt die Übergabe.` :
       v.mail_failed ? 'Die Mailzustellung konnte nicht bestätigt werden. Es läuft keine Frist. Ihr könnt den Vorschlag zurückziehen und euch neu abstimmen.' :
-      v.count < v.required ? 'Alle Familienadmins müssen demselben Vorschlag zustimmen.' :
+      v.count < v.required ? 'Alle Gruppenadmins müssen demselben Vorschlag zustimmen.' :
       !v.accepted ? 'Die vorgeschlagene Person muss die Leitung noch annehmen.' :
       'Zustellung der Warnmail ausstehend. Erst danach beginnen die 14 Tage.'}</p>
     ${v.may_approve ? action('approve','Vorschlag bestätigen','primary') : ''}
@@ -1240,10 +1247,10 @@ function fkOpenSuccession(roster,group,status,here){
     ${v.may_stop ? action('stop','Leitung behalten','primary') : ''}
     ${v.may_withdraw ? action('withdraw','Vorschlag zurückziehen') : ''}` :
     `<p class="small muted">${esc(leader)} hat sich seit mindestens einem Monat nicht neu angemeldet. Einigt euch zuerst auf eine Person.</p>
-      <label class="field">Neue Familienleitung<select data-fk-nominee><option value="">Bitte auswählen</option>
+      <label class="field">Neue Gruppenleitung<select data-fk-nominee><option value="">Bitte auswählen</option>
       ${roster.filter(x=>x.active && x.id!==status.leader).map(x=>`<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</select></label>
       ${action('propose','Person vorschlagen & zustimmen','primary')}`;
-  show('Familienleitung · Nachfolge',`<div class="stack" data-fk-succession>${view}
+  show('Gruppenleitung · Nachfolge',`<div class="stack" data-fk-succession>${view}
     <p class="small muted" role="status" data-fk-succession-status></p>
   </div>`,{back:'fk-family-roster'});
   const panel=modal.querySelector('[data-fk-succession]');
@@ -1256,7 +1263,7 @@ function fkOpenSuccession(roster,group,status,here){
     const choice=b.dataset.fkSuccessionAction;
     const nominee=panel.querySelector('[data-fk-nominee]')?.value;
     if(choice==='propose' && !nominee){notice.textContent='Wähle zuerst eine Person aus.';return;}
-    const questions={propose:'Vorschlag speichern und für diese Person stimmen?',approve:'Dieser Person als neuer Familienleitung zustimmen?',
+    const questions={propose:'Vorschlag speichern und für diese Person stimmen?',approve:'Dieser Person als neuer Gruppenleitung zustimmen?',
       accept:'Die Leitung übernehmen, falls die Frist ohne erneute Anmeldung abläuft?',stop:'Den Nachfolgevorschlag stoppen?',withdraw:'Den Vorschlag für alle zurückziehen?'};
     if(!window.confirm(questions[choice]) || !here(panel)) return;
     busy=true;
@@ -1271,11 +1278,11 @@ function fkOpenSuccession(roster,group,status,here){
 }
 function openCreateFamily(){
   if(!canCreateFamily())return;
-  show('Familie erstellen',`<form class="stack" data-form="family-create"><label class="field">Familienname<input required name="name" maxlength="60" placeholder="z. B. Unsere Familie"></label><p class="form-error" role="alert"></p><button class="button primary" type="submit">Familie erstellen</button></form>`,{back:'families'});
+  show('Gruppe erstellen',`<form class="stack" data-form="family-create"><label class="field">Gruppenname<input required name="name" maxlength="60" placeholder="z. B. Unsere Gruppe"></label><p class="form-error" role="alert"></p><button class="button primary" type="submit">Gruppe erstellen</button></form>`,{back:'families'});
 }
 function openProfile(){
   if(!me?.active)return;
-  show('Kontoeinstellungen',`<div class="fk-account-actions">${settingsRow('Anzeigename',me.name,'profile-name')}${demo?'':`${settingsRow('E-Mail-Adresse',accountEmail,'profile-email')}${settingsRow('Passwort','','profile-password')}${settingsRow('Erinnerungen','','fk-reminders')}${settingsRow('Bankverbindung','','fk-bank-profile')}`}</div>`,{back:'account'});
+  show('Kontoeinstellungen',`<div class="fk-account-actions">${settingsRow('Anzeigename',me.name,'profile-name')}${demo?'':`${settingsRow('E-Mail-Adresse',accountEmail,'profile-email')}${settingsRow('Passwort','','profile-password')}${settingsRow('Erinnerungen','','fk-reminders')}${settingsRow('Bankverbindung für Gruppen','','fk-shared-bank')}${settingsRow('Bankverbindung für diese Gruppe','','fk-bank-profile')}`}</div>`,{back:'account'});
   if(!demo){
     const address=modal.querySelector('[data-do="profile-email"] .small'), actor=me.id;
     if(address)client.auth.getUser().then(({data})=>{
@@ -1446,8 +1453,8 @@ function readInvitation(){
 function showInvitation(session){
   const address=session.user.email??'';
   const shared=fkShareTokenPattern.test(inviteToken);
-  root.innerHTML=shell(`<section class="panel login stack"><h1>Möchtest du der Familie beitreten?</h1>
-    <p class="muted">Du bist als <strong>${esc(address)}</strong> angemeldet. ${shared?'Wähle einen Anzeigenamen für deine Familie.':'Die Einladung funktioniert nur mit der E-Mail-Adresse, für die sie erstellt wurde.'}</p>
+  root.innerHTML=shell(`<section class="panel login stack"><h1>Möchtest du der Gruppe beitreten?</h1>
+    <p class="muted">Du bist als <strong>${esc(address)}</strong> angemeldet. ${shared?'Wähle einen Anzeigenamen für deine Gruppe.':'Die Einladung funktioniert nur mit der E-Mail-Adresse, für die sie erstellt wurde.'}</p>
     <form class="stack" data-form="invite-accept">
       ${shared?'<label class="field">Dein Anzeigename<input name="name" required maxlength="50" autocomplete="nickname" placeholder="z. B. Mama"></label>':''}
       <p class="form-error" role="alert"></p><button class="button primary" type="submit">Ja, beitreten</button>
@@ -1506,10 +1513,12 @@ async function fkMaybeBankIntro(actor, group, token) {
 
     fkBankIntroSeen.add(key);
     if (bank !== null) return;
+    const standard=await fkInviteDeadline(familyData('fk_bank_default_self'),4500,'FK-BANK-DEFAULT').catch(()=>null);
+    if(standard || !current() || modal.open || fetching || fkSecondDialogOpen?.open || document.hidden) return;
 
     show('Bankverbindung hinterlegen', `<form class="stack" data-form="fk-bank-intro">
-      <p class="small muted">Optional für <strong>${esc(familyName || 'diese Familie')}</strong>.
-        Damit kann dir ein Familienmitglied Geld per GiroCode überweisen,
+      <p class="small muted">Optional für <strong>${esc(familyName || 'diese Gruppe')}</strong>.
+        Damit kann dir ein Gruppenmitglied Geld per GiroCode überweisen,
         wenn es dir einen offenen Betrag schuldet.</p>
       <label class="field">Kontoinhaber laut Bank
         <input required name="holder" maxlength="70" autocomplete="off">
@@ -1563,7 +1572,7 @@ async function load(session,preferredFamily){
   if(me?.id!==actor||switching){
     me=null;members=[];posts=[];families=[];familyName=undefined;familyId=null;filter='all';fkPerson='';
     if(modal.open)modal.close();
-    root.innerHTML=shell('<p class="panel muted" role="status">Deine Familie wird geladen …</p>');
+    root.innerHTML=shell('<p class="panel muted" role="status">Deine Gruppe wird geladen …</p>');
   }
   if(inviteToken){me=null;members=[];posts=[];families=[];familyName=undefined;familyId=null;if(modal.open)modal.close();showInvitation(session);return;}
   try{
@@ -1575,13 +1584,13 @@ async function load(session,preferredFamily){
       rememberFamily(actor,null);
       me=null;members=[];posts=[];families=[];familyName=undefined;familyId=null;
       if(modal.open)modal.close();
-      root.innerHTML=shell(`<section class="panel login stack"><h1>Kein Familienzugang</h1><p class="muted">Du bist angemeldet, aber keiner Familie zugeordnet. Öffne einen Einladungslink oder wende dich an einen Familienadmin.</p>${fkAppMenu()}${btn('Abmelden','logout')}</section>`);
+      root.innerHTML=shell(`<section class="panel login stack"><h1>Kein Gruppenzugang</h1><p class="muted">Du bist angemeldet, aber keiner Gruppe zugeordnet. Öffne einen Einladungslink oder wende dich an einen Gruppenadmin.</p>${fkAppMenu()}${btn('Abmelden','logout')}</section>`);
       return;
     }
     const people=await familyData('fk_group_people',{family_arg:group.id});
     if(token!==generation)return;
     const profile=people.find(x=>x.id===actor&&x.active);
-    if(!profile)throw Error('Kein Familienzugang');
+    if(!profile)throw Error('Kein Gruppenzugang');
     const items=[];
     let after=null;
     for(;;){
@@ -1603,7 +1612,7 @@ async function load(session,preferredFamily){
     if(token!==generation)return;
     [me,members,posts]=[null,[],[]]; families=[];familyId=null;familyName=undefined;
     if(modal.open)modal.close();
-    root.innerHTML=shell(`<section class="panel login stack"><h1>Laden nicht möglich</h1><p class="muted">${err?.code==='PGRST202'?'Die Supabase-Migration für mehrere Familien fehlt.':'Prüfe deine Verbindung oder lade die Übersicht erneut.'}</p>${btn('Erneut laden','reload','primary')}${btn('Abmelden','logout')}</section>`);
+    root.innerHTML=shell(`<section class="panel login stack"><h1>Laden nicht möglich</h1><p class="muted">${err?.code==='PGRST202'?'Die Supabase-Migration für mehrere Gruppen fehlt.':'Prüfe deine Verbindung oder lade die Übersicht erneut.'}</p>${btn('Erneut laden','reload','primary')}${btn('Abmelden','logout')}</section>`);
   }
 }
 
@@ -1655,9 +1664,9 @@ async function submit(form,input,submitter){
   }
   if(form.dataset.form==='family-create'){
     const label=String(input.get('name')??'').trim();
-    if(!label)throw Error('Gib einen Familiennamen ein.');
+    if(!label)throw Error('Gib einen Gruppennamen ein.');
     const actor=me?.id;
-    const created=await familyData('fk_group_create',{name_arg:label});
+    const created=(await fkGroupKindApi('create',{name_arg:label,kind_arg:form.elements.namedItem('group_type')?.value||null})).id;
     await reload(created); if(me?.id===actor&&familyId===created)openFamily(); return;
   }
   if(form.dataset.form==='profile-email'){
@@ -1713,7 +1722,7 @@ async function submit(form,input,submitter){
     if(!label)throw Error('Gib einen Anzeigenamen ein.');
     const joined=await familyData('fk_group_accept',{token_arg:token,name_arg:label});
     if(inviteToken===token)inviteToken='';
-    await reload(joined); info('Willkommen im Familienkonto.'); return;
+    await reload(joined); info('Willkommen im Zahlungskonto.'); return;
   }
   if(form.dataset.form==='fk-bank-intro')return fkSaveBankIntro(form,input);
   if(form.dataset.form==='fk-bank-profile')return fkSaveBankProfile(form,input,submitter);
@@ -1725,12 +1734,12 @@ async function submit(form,input,submitter){
     const payer=paying?me.id:person, recipient=paying?person:me.id, amount=cents(input.get('amount')), due=input.get('due'), count=cadence==='once'?1:Number(input.get('count'));
     const attachment=fkNewFiles.get(form);
     if(!person && attachment)
-      throw Error('Wähle zum Anhängen ein Familienmitglied oder entferne die Auswahl über das Upload-Icon.');
+      throw Error('Wähle zum Anhängen ein Gruppenmitglied oder entferne die Auswahl über das Upload-Icon.');
     if(!person)return fkSaveDraft(form,{title,side:paying?'pay':'get',amount,due,cadence,instances:count});
     const uploadContext={actor:me.id,group:familyId,request:form.dataset.request};
     const content=attachment ? await fkPrepareDocument(attachment) : null;
     if(me?.id!==uploadContext.actor || familyId!==uploadContext.group)
-      throw Error('Das Konto oder die Familie wurde gewechselt.');
+      throw Error('Das Konto oder die Gruppe wurde gewechselt.');
     if(demo){for(let i=0;i<count;i++) demoPosts.push({id:uid(),title,payer,recipient,amount,due:dueOn(due,i,cadence),created_by:me.id,cancelled:false,series_id:count>1?form.dataset.request:null,fk_payments:[]});}
     else await rpc('fk_group_create_post',{family_arg:familyId,req:form.dataset.request,title_arg:title,payer_arg:payer,recipient_arg:recipient,amount_arg:amount,due_arg:due,cadence_arg:cadence,count_arg:count});
     let uploaded=true;
@@ -1774,7 +1783,7 @@ document.addEventListener('click',async e=>{
   if(fetching||replacingPage)return;
   if(action==='close'||action==='fk-back'||action==='fk-home'){
     if(modal.open && !fkMayLeaveDialog()) return;
-    if(action==='fk-back' && me?.active){
+    if(action==='fk-back' && (me?.active || id==='fk-solo-account')){
       if(id==='account') return openAccount();
       if(id==='families') return openFamilies();
       if(id==='fk-family-roster') return openFamily();
@@ -1794,6 +1803,7 @@ document.addEventListener('click',async e=>{
         if(p) return openDetail(p);
       }
       if(id==='profile') return openProfile();
+      if(id==='fk-solo-account') return fkShowSoloAccount();
     }
     if(modal.open) modal.close();
     if(action==='fk-home' && me?.active){ fkPerson='';
@@ -1811,6 +1821,9 @@ document.addEventListener('click',async e=>{
   if(action==='fk-split')return fkOpenSplit();
   if(action==='fk-reminders')return fkOpenReminders();
   if(action==='fk-bank-profile')return fkOpenBankProfile();
+  if(action==='fk-shared-bank')return fkOpenSharedBank();
+  if(action==='fk-solo-account')return fkShowSoloAccount();
+  if(action==='fk-solo-book' && fkContactSolo)return fkOpenContactBook(null);
   if(action==='fk-bulk-open')return fkOpenBulk(id);
   if(action==='fk-series-cancel')return fkOpenSeriesCancel(id);
   if(action==='fk-person-pay')return fkOpenPersonPay(id);
@@ -2036,7 +2049,7 @@ const fkPresence = u => {
 const fkAppMenu = () => demo ? '' :
   `<div data-fk-app-menu class="fk-account-actions">${fkAppItems()}</div>`;
 function fkAppItems(){
-  return (fkState?.admin ? settingsRow('Admin-Dashboard','Konten und Familien verwalten','fk-admin') : '') +
+  return (fkState?.admin ? settingsRow('Admin-Dashboard','Konten und Gruppen verwalten','fk-admin') : '') +
     (fkState?.mail ? settingsRow('E-Mail-Wechsel bestätigen',fkState.mail.email,'fk-mail') : '');
 }
 function fkAttachSession(session){
@@ -2100,15 +2113,15 @@ async function fkOpenAdmin(){
     </form>`;
   };
   const icon = (key,label) => `<button type="button" class="button subtle danger fk-icon-button" data-command="${key}" title="${label}" aria-label="${label}">${fkAdminGlyph[key]}</button>`;
-  view.innerHTML = `<label class="field">Konten suchen<input type="search" data-fk-search placeholder="Name, E-Mail oder Familie"></label>
+  view.innerHTML = `<label class="field">Konten suchen<input type="search" data-fk-search placeholder="Name, E-Mail oder Gruppe"></label>
     <p class="small muted" role="status" data-fk-admin-status></p>
     ${people.map(u => `<article class="panel stack" data-fk-account="${esc(u.id)}">
       ${u.admin || u.blocked || u.inactive
         ? `<div class="fk-admin-text"><strong>${esc(u.name || 'Ohne Profil')}</strong><br>${esc(u.email || '–')}</div>`
         : `<div class="fk-account-actions">${edit('rename','Anzeigename',u.name)}${edit('mail-start','E-Mail-Adresse',u.email,!u.confirmed)}</div>`}
       <p class="small muted" data-fk-presence>${fkPresence(u)}</p>
-      <div class="fk-account-actions"><p class="small muted">${u.admin?'App-Admin · ':''}${!u.confirmed?'E-Mail unbestätigt · ':''}${u.groups.length?'Familien:':'Keine Familie'}</p>
-        ${u.groups.map(g=>`<p class="small fk-admin-text">${esc(g.name)} · ${g.role==='admin'?'Familienadmin':'Mitglied'}${g.active?'':' · gesperrt'}</p>
+      <div class="fk-account-actions"><p class="small muted">${u.admin?'App-Admin · ':''}${!u.confirmed?'E-Mail unbestätigt · ':''}${u.groups.length?'Gruppen:':'Keine Gruppe'}</p>
+        ${u.groups.map(g=>`<p class="small fk-admin-text">${esc(g.name)} · ${g.role==='admin'?'Gruppenadmin':'Mitglied'}${g.active?'':' · gesperrt'}</p>
           `).join('')}
       </div>
       ${u.admin || u.family_leader ? '' : `<div class="row">${u.deleting?'':u.blocked?icon('unban','App-Sperre aufheben'):icon('ban','App-Zugang sperren')}${icon('delete',u.deleting?'Löschung wiederholen':'Konto löschen')}</div>`}
@@ -2258,9 +2271,9 @@ function fkOpenDraft(id) {
   const choices = members.filter(p => p.active && p.id!==me.id);
   show(d.title, `<p class="muted">${d.side==='pay'?'Ich zahle':'Ich bekomme'} · ${money(d.amount)} · ${fullDay(d.due)}${d.instances>1?` · ${d.instances} Termine` : ''}</p>
     <form class="stack" data-form="assign-draft" data-id="${esc(d.id)}">
-      ${choices.length ? `<label class="field">Familienmitglied<select name="person" required>
+      ${choices.length ? `<label class="field">Gruppenmitglied<select name="person" required>
         <option value="">Bitte auswählen</option>${choices.map(p=>`<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')}
-      </select></label>` : '<p class="small muted">Sobald ein weiteres Familienmitglied beitritt, kannst du den Entwurf zuteilen.</p>'}
+      </select></label>` : '<p class="small muted">Sobald ein weiteres Gruppenmitglied beitritt, kannst du den Entwurf zuteilen.</p>'}
       <p class="form-error" role="alert"></p>
       ${choices.length?'<button class="button primary" type="submit" value="assign">Zuteilen</button>':''}
       <div class="fk-tool-actions">${btn('Bearbeiten',`fk-edit-draft:${d.id}`)}${btn('Duplizieren',`fk-copy-draft:${d.id}`)}</div>
@@ -2288,7 +2301,7 @@ async function fkSubmitDraft(form, input, submitter) {
   if (discard) {
     if (!window.confirm(`„${d.title}“ als Entwurf löschen?`)) return;
   } else if (!members.some(p => p.active && p.id===person && p.id!==me.id)) {
-    throw Error('Wähle ein aktives Familienmitglied aus.');
+    throw Error('Wähle ein aktives Gruppenmitglied aus.');
   }
   if (demo) {
     if (!discard) {
@@ -2654,7 +2667,7 @@ async function fkOpenBankProfile(){
 async function fkSaveBankProfile(form,input,submitter){
   const {group,same}=fkBankContext();
   const remove=submitter?.value==='remove';
-  if(remove && !window.confirm('Bankverbindung für diese Familie entfernen?')) return;
+  if(remove && !window.confirm('Bankverbindung für diese Gruppe entfernen?')) return;
   const args={family_arg:group,command_arg:remove?'remove':'save'};
   if(!remove){
     args.holder_arg=String(input.get('holder')??'').trim();
@@ -2823,16 +2836,20 @@ var fkContactActor, fkContactSolo, fkContactSelection, fkContactHistory;
 
 function fkSpaceHead(action){
   const inside=!!(me?.active || fkContactActor) && !inviteToken;
-  if(!inside) return `<header class="top"><div class="brand"><img src="./icon.svg" alt=""><strong>Familienkonto</strong></div>${action}</header>`;
-  const label=fkContactSolo?'Einzeln':familyName||'Familien';
-  const title=fkContactSolo?`<button type="button" class="brand fk-home fk-space-brand" data-fk-space="home" aria-label="Zur Übersicht"><img src="./icon.svg" alt=""><strong>${esc(label)}</strong></button>`:
-    `<button type="button" class="brand fk-home fk-space-brand" data-do="fk-home" aria-label="Zur Zahlungsübersicht"><img src="./icon.svg" alt=""><strong>${esc(label)}</strong></button>`;
-  const switcher=demo?'':`<button type="button" class="button subtle fk-icon-button fk-space-switch" data-fk-space="switch" aria-label="Bereich wechseln" title="Bereich wechseln" aria-haspopup="dialog">${svg('<path d="M4 8h15m-4-4 4 4-4 4M20 16H5m4-4-4 4 4 4"/>')}</button>`;
-  return `<header class="top"><div class="fk-space-head">${title}${switcher}</div>${action}</header>`;
+  if(!inside) return `<header class="top"><div class="brand"><img src="./icon.svg" alt=""><strong>Zahlungskonto</strong></div>${action}</header>`;
+  const label=fkContactSolo?'Einzeln':familyName||'Gruppen';
+  const home=fkContactSolo?'data-fk-space="home"':'data-do="fk-home"';
+  const switchGlyph=svg('<path d="M4 8h15m-4-4 4 4-4 4M20 16H5m4-4-4 4 4 4"/>');
+  const title=demo?`<strong class="fk-context-title">${esc(label)}</strong>`:
+    `<button type="button" class="button subtle fk-context-switch" data-fk-space="switch"
+      aria-label="Bereich wechseln: ${esc(label)}" aria-haspopup="dialog"><strong class="fk-context-title">${esc(label)}</strong>${switchGlyph}</button>`;
+  return `<header class="top"><div class="fk-space-head fk-context-head">
+    <button type="button" class="brand fk-home fk-context-logo" ${home} aria-label="Zur Zahlungsübersicht"><img src="./icon.svg" alt=""></button>${title}
+  </div>${action}</header>`;
 }
 function fkContactSession(session){
   const id=session?.user?.id||null;
-  if(id!==fkContactActor){fkContactSolo=false;fkContactSelection='';fkContactHistory=false;}
+  if(id!==fkContactActor){fkContactSolo=false;fkContactSelection='';fkSoloFilter='all';}
   fkContactActor=id;
 }
 function fkContactRpc(action, group, id=null, data={}){
@@ -2849,7 +2866,7 @@ function fkPlus(label){
 }
 function fkContactError(error){
   if(error?.code==='PGRST202') return 'Das Supabase-Update für Kontakte fehlt noch.';
-  return error instanceof Error ? error.message : message(error);
+  return error instanceof Error ? fkUiCopy(error.message) : message(error);
 }
 function fkOpenSpacePicker(){
   if(!fkContactActor||demo||inviteToken) return;
@@ -2857,6 +2874,7 @@ function fkOpenSpacePicker(){
     <button type="button" class="button subtle fk-settings-row" data-fk-space="solo"><span><strong>Einzeln</strong><br><small class="small muted">Private Kontakte${fkContactSolo?' · Aktiv':''}</small></span>${chevron}</button>
     ${families.map(f=>`<button type="button" class="button subtle fk-settings-row" data-fk-space="${esc(f.id)}"><span>${esc(f.name)}${!fkContactSolo&&f.id===familyId?'<br><small class="small muted">Aktiv</small>':''}</span>${chevron}</button>`).join('')}
   </div>`);
+  fkDecorateSpacePicker();
 }
 // Als separates Event registriert: bestehende data-do-Routen bleiben unverändert.
 document.addEventListener('click', async event=>{
@@ -2865,7 +2883,7 @@ document.addEventListener('click', async event=>{
   const target=b.dataset.fkSpace;
   if(target==='switch') return fkOpenSpacePicker();
   if(target==='home'){
-    fkContactSelection='';fkContactHistory=false;return fkRenderSolo();
+    fkContactSelection='';fkSoloFilter='all';return fkRenderSolo();
   }
   if(modal.open&&!fkMayLeaveDialog()) return;
   if(target==='solo'){
@@ -2915,58 +2933,92 @@ function fkBindContactRows(panel,group,book,refresh){
     if(p&&c)fkOpenContactPost(group,c,p,refresh);
   }));
 }
-async function fkRenderSolo(){
+async function fkRenderSolo(cached=null){
   if(!fkContactActor||!fkContactSolo||inviteToken||demo)return;
   const here=fkContactContext(null);
   const account=me?.active?btn(personIcon,'account','subtle fk-icon-button','aria-label="Konto und Einstellungen"'):
-    btn(personIcon,'logout','subtle fk-icon-button','aria-label="Abmelden"');
-  root.innerHTML=shell('<p class="panel muted" data-fk-solo-loading role="status">Einzeln wird geladen …</p>',account);
-  const loadNode=root.querySelector('[data-fk-solo-loading]');
+    btn(personIcon,'fk-solo-account','subtle fk-icon-button','aria-label="Konto und Einstellungen"');
+  let loadNode;
   try{
-    const book=await fkContactRpc('list',null);
-    if(!here()||!loadNode.isConnected)return;
+    let book=cached;
+    if(!book){
+      root.innerHTML=shell('<p class="panel muted" data-fk-solo-loading role="status">Einzeln wird geladen …</p>',account);
+      loadNode=root.querySelector('[data-fk-solo-loading]');
+      book=await fkContactRpc('list',null);
+      if(!here()||!loadNode.isConnected)return;
+    }
     const contacts=book.contacts.filter(c=>!c.archived), all=book.posts;
-    if(!contacts.some(c=>c.id===fkContactSelection))fkContactSelection='';
+    const roster=book.contacts.filter(c=>!c.archived || all.some(p=>p.contact_id===c.id));
+    if(!roster.some(c=>c.id===fkContactSelection))fkContactSelection='';
     const scoped=all.filter(p=>!fkContactSelection||p.contact_id===fkContactSelection);
-    const rows=scoped.filter(p=>fkContactHistory?p.state!=='open':p.state==='open');
+    const rows=fkContactFilterRows(scoped,fkSoloFilter||'all');
+    const filters=[['all','Offen'],['late','Überfällig'],['soon','30 Tage'],['pay','Ausgang'],['get','Eingang'],['done','Verlauf']];
     root.innerHTML=shell(`<h1 class="sr-only">Einzeln</h1>${fkContactTiles(scoped)}
-      <section class="section" aria-label="Private Kontaktposten"><div class="fk-post-toolbar fk-contact-toolbar">
-        <label class="field"><span class="sr-only">Nach Kontakt filtern</span><select data-fk-solo-person><option value="">Alle Kontakte</option>
-          ${contacts.map(c=>`<option value="${esc(c.id)}" ${c.id===fkContactSelection?'selected':''}>${esc(c.name)}</option>`).join('')}</select></label>
-        <button type="button" class="button subtle" data-fk-solo-history>${fkContactHistory?'Offen':'Verlauf'}</button>
+      <section class="section" aria-label="Private Kontaktposten"><div class="fk-post-toolbar fk-compact-actions">
+        <label class="field fk-compact-person"><span class="sr-only">Nach Kontakt filtern</span><select data-fk-solo-person><option value="">Alle</option>
+          ${roster.map(c=>`<option value="${esc(c.id)}">${esc(c.name)}${c.archived?' · archiviert':''}</option>`).join('')}</select></label>
+        <span data-fk-solo-add></span>
+        <label class="field fk-compact-filter"><span class="sr-only">Posten filtern</span><select data-fk-solo-filter>${filters.map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}</select></label>
         <button type="button" class="button primary" data-fk-solo-post>+ Posten</button>
-      </div><div class="list" data-fk-solo-list>${rows.length?fkContactRows(rows,book.contacts):'<p class="panel empty muted">Keine Posten.</p>'}</div>
-      <button type="button" class="button subtle fk-contact-book-button" data-fk-solo-book>Kontakte</button></section>`,account);
-    root.querySelector('[data-fk-solo-person]').addEventListener('change',e=>{fkContactSelection=e.currentTarget.value;fkRenderSolo();});
-    root.querySelector('[data-fk-solo-history]').addEventListener('click',()=>{fkContactHistory=!fkContactHistory;fkRenderSolo();});
+      </div><div class="list" data-fk-solo-list>${rows.length?fkContactRows(rows,book.contacts):'<p class="panel empty muted">Keine passenden Posten.</p>'}</div></section>`,account);
+    const person=root.querySelector('[data-fk-solo-person]'), state=root.querySelector('[data-fk-solo-filter]');
+    person.value=fkContactSelection||'';state.value=fkSoloFilter||'all';
+    const select=(el,key,apply)=>el.addEventListener('change',()=>{
+      apply(el.value);void fkRenderSolo(book);root.querySelector(key)?.focus({preventScroll:true});
+    });
+    select(person,'[data-fk-solo-person]',v=>{fkContactSelection=v;});
+    select(state,'[data-fk-solo-filter]',v=>{fkSoloFilter=v;});
+    const add=fkPlus('Person hinzufügen');root.querySelector('[data-fk-solo-add]').replaceWith(add);
+    add.addEventListener('click',()=>fkOpenContactPopup(null,()=>{void fkRenderSolo();}));
     root.querySelector('[data-fk-solo-post]').addEventListener('click',()=>fkOpenSoloPost(contacts));
-    root.querySelector('[data-fk-solo-book]').addEventListener('click',()=>fkOpenContactBook(null));
-    fkBindContactRows(root.querySelector('[data-fk-solo-list]'),null,book,fkRenderSolo);
-  }catch(e){if(here()&&loadNode.isConnected)loadNode.textContent=fkContactError(e);}
+    fkBindContactRows(root.querySelector('[data-fk-solo-list]'),null,book,()=>{void fkRenderSolo();});
+  }catch(e){if(here()&&loadNode?.isConnected)loadNode.textContent=fkContactError(e);}
 }
 function fkContactFamilyPosts(panel){
   if(!panel||!familyId||!me?.active||demo||fkContactSolo)return;
-  const group=familyId, here=fkContactContext(group);
+  const group=familyId, here=fkContactContext(group), selected=fkPerson;
   fkContactRpc('list',group).then(book=>{
-    if(!panel.isConnected||!here())return;
-    const rows=book.posts.filter(p=>filter==='done'?p.state!=='open':p.state==='open'&&
-      (filter==='late'?p.due<fkBerlinDay():filter==='soon'?p.due>=fkBerlinDay()&&p.due<=day(29):
-       filter==='pay'?p.side==='pay':filter==='get'?p.side==='get':true));
-    if(!rows.length){panel.replaceChildren();return;}
-    panel.innerHTML=`<div class="section-head"><h2>Private Kontaktposten</h2></div><p class="small muted">Nur für dich sichtbar · nicht in den Familiensummen</p><div class="list">${fkContactRows(rows,book.contacts)}</div>`;
+    if(!panel.isConnected||!here()||fkPerson!==selected)return;
+    const select=root.querySelector('[data-fk-person]');
+    const choices=book.contacts.filter(c=>!c.archived&&!c.linked);
+    if(select){
+      select.querySelectorAll('option[value^="contact:"]').forEach(o=>o.remove());
+      if(choices.length)select.options[0].textContent='Alle';
+      choices.forEach(c=>fkAddToSelect(select,c,group));
+      select.value=selected;
+      if(selected.startsWith('contact:') && select.value!==selected){fkPerson='';render();return;}
+    }
+    const source=selected.startsWith('contact:')?book.posts.filter(p=>p.contact_id===selected.slice(8)):
+      selected?[]:book.posts;
+    const rows=fkContactFilterRows(source,filter);
+    if(selected.startsWith('contact:')){
+      const old=root.querySelector('[data-fk-group-shared]');
+      if(old){
+        const t=document.createElement('template');t.innerHTML=fkContactTiles(source);
+        old.replaceChildren(...t.content.firstElementChild.children);
+      }
+    }
+    if(!rows.length){
+      if(selected.startsWith('contact:'))panel.innerHTML='<p class="panel empty muted">Keine passenden Posten.</p>';
+      else panel.replaceChildren();
+      return;
+    }
+    panel.innerHTML=`<div class="section-head"><h2>Private Kontaktposten</h2></div><p class="small muted">Nur für dich sichtbar</p><div class="list">${fkContactRows(rows,book.contacts)}</div>`;
     fkBindContactRows(panel,group,book,()=>fkContactFamilyPosts(panel));
-  }).catch(()=>{});
+  }).catch(()=>{
+    if(panel.isConnected&&here()&&selected.startsWith('contact:'))panel.textContent='Kontaktposten konnten nicht geladen werden.';
+  });
 }
 
-function fkInlineContact(slot,group,added,defaults=null,editId=null){
+function fkInlineContact(slot,group,added,defaults=null,editId=null,leave=null){
   const here=fkContactContext(group);
   const isEdit=!!editId, mailReadOnly=isEdit&&group!==null;
   const box=document.createElement('fieldset');
   box.className='stack fk-contact-fields';
   box.innerHTML=`<legend>${isEdit?'Kontakt bearbeiten':group?'Kontakt einladen':'Kontakt anlegen'}</legend>
-    <label class="field">Name<input data-fk-cn maxlength="50" value="${esc(defaults?.name)}" autocomplete="off"></label>
-    <label class="field">E-Mail${group?'':' (optional)'}<input data-fk-ce type="email" maxlength="254" ${mailReadOnly?'readonly':''} value="${esc(defaults?.email)}" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
-    <label class="field">IBAN (optional)<input data-fk-ci maxlength="48" value="${esc(defaults?.iban)}" autocomplete="off" autocapitalize="characters" spellcheck="false"></label>
+    <label class="field">Name<input required data-fk-cn maxlength="50" value="${esc(defaults?.name)}" autocomplete="off"></label>
+    <label class="field">E-Mail<input ${group&&!isEdit?'required':''} data-fk-ce type="email" maxlength="254" ${mailReadOnly?'readonly':''} value="${esc(defaults?.email)}" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+    <label class="field">IBAN<input data-fk-ci maxlength="48" value="${esc(defaults?.iban)}" autocomplete="off" autocapitalize="characters" spellcheck="false"></label>
     <label class="field">Kontoinhaber (falls abweichend)<input data-fk-ch maxlength="70" value="${esc(defaults?.holder===defaults?.name?'':defaults?.holder)}" autocomplete="off"></label>
     <p class="small muted">${group?(isEdit?'Die eingeladene Adresse bleibt gleich.':'Die Person erhält eine Einladung per E-Mail. Bis zum Beitritt ist sie ein Kontakt ohne Zugang.'):'Nur für dich sichtbar. Es wird keine Mail verschickt.'}</p>
     <p class="form-error" role="status" data-fk-cn-note></p>
@@ -2974,12 +3026,14 @@ function fkInlineContact(slot,group,added,defaults=null,editId=null){
   slot.replaceChildren(box);
   const id=editId||uid(), save=box.querySelector('[data-fk-cn-save]'), close=box.querySelector('[data-fk-cn-close]');
   const error=box.querySelector('[data-fk-cn-note]');
-  const live=()=>here()&&box.isConnected&&modal.open;
+  const live=()=>here()&&box.isConnected&&box.closest('dialog')?.open;
   const value=k=>box.querySelector(`[data-fk-c${k}]`).value.trim();
-  close.addEventListener('click',()=>{if(!save.disabled)box.remove();});
+  if(leave)close.hidden=true;
+  close.addEventListener('click',()=>{if(!save.disabled){if(leave)leave();else box.remove();}});
   save.addEventListener('click',async()=>{
     if(save.disabled||fetching||!live())return;
     const data={name:value('n'),email:value('e'),iban:value('i'),holder:value('h')};
+    if(!box.querySelector('[data-fk-ce]').checkValidity()){box.querySelector('[data-fk-ce]').reportValidity();return;}
     if(!data.name||(group&&!isEdit&&!data.email)){error.textContent=group?'Gib Name und E-Mail ein.':'Gib einen Namen ein.';return;}
     save.disabled=true; close.disabled=true; fetching=true;error.textContent='';
     try{
@@ -2996,13 +3050,14 @@ function fkInlineContact(slot,group,added,defaults=null,editId=null){
     }catch(e){if(live())error.textContent=fkContactError(e);}
     finally{save.disabled=false;close.disabled=false;fetching=false;}
   });
+  fkMarkRequiredLabels(box);
   box.querySelector('[data-fk-cn]').focus();
 }
 async function fkSendContactInvite(id){
   const {error}=await fkInviteDeadline(client.functions.invoke('familienkonto-kontakt-einladung',{body:{id}}),19000,'FK-CONTACT-MAIL');
   if(error){
     const detail=await error.context?.json?.().catch(()=>null);
-    throw Error(detail?.message||'Einladungsversand nicht bestätigt. Du kannst es in der Familienliste erneut versuchen.');
+    throw Error(detail?.message||'Einladungsversand nicht bestätigt. Du kannst es in der Gruppenliste erneut versuchen.');
   }
 }
 function fkAddToSelect(select,c,group){
@@ -3013,25 +3068,24 @@ function fkAddToSelect(select,c,group){
 }
 function fkBindContactPlus(form,group){
   const select=form.elements.namedItem('person');
-  if(!select)return;
-  const label=select.closest('label');
-  if(!label)return;
+  const label=select?.closest('label');
+  if(!label) return;
   const here=fkContactContext(group);
-  const current=()=>here()&&form.isConnected&&modal.open;
+  const current=()=>here() && form.isConnected && modal.open;
   if(group!==null)fkContactRpc('list',group).then(book=>{
     if(current())book.contacts.filter(c=>!c.linked&&!c.archived).forEach(c=>fkAddToSelect(select,c,group));
   }).catch(()=>{});
   if(group!==null&&me.role!=='admin') return;
-  const row=document.createElement('div'), slot=document.createElement('div');row.className='fk-contact-select-row';
+  const row=document.createElement('div');row.className='fk-contact-select-row';
   label.before(row);row.append(label);
-  const add=fkPlus(group?'Familienkontakt hinzufügen':'Kontakt hinzufügen');row.append(add);row.after(slot);
+  const add=fkPlus(group?'Person einladen':'Person hinzufügen');row.append(add);
   add.addEventListener('click',()=>{
     if(!current()||fetching)return;
-    if(slot.firstChild){if(fkMayLeaveDialog())slot.replaceChildren();return;}
-    fkInlineContact(slot,group,c=>{select.value=fkAddToSelect(select,c,group).value;select.dispatchEvent(new Event('change',{bubbles:true}));});
-  });
-  form.addEventListener('keydown',e=>{
-    if(e.key==='Enter'&&slot.contains(e.target)&&e.target.matches('input')){e.preventDefault();slot.querySelector('[data-fk-cn-save]')?.click();}
+    fkOpenContactPopup(group,c=>{
+      if(!current())return;
+      select.value=fkAddToSelect(select,c,group).value;
+      select.dispatchEvent(new Event('change',{bubbles:true}));
+    });
   });
 }
 function fkEnhanceContactDialog(){
@@ -3046,6 +3100,7 @@ function fkEnhanceContactDialog(){
 }
 function fkAttachContactRoster(roster,group){
   const here=fkContactContext(group);
+  fkAddGroupKindPanel(roster,group);
   const panel=document.createElement('div');panel.className='stack fk-contact-roster';roster.append(panel);
   const redraw=()=>{
     void fkContactRpc('roster',group).then(rows=>{
@@ -3064,9 +3119,9 @@ function fkAttachContactRoster(roster,group){
       }));
       panel.querySelectorAll('[data-fk-contact-edit]').forEach(b=>b.addEventListener('click',()=>fkManageContact(group,b.dataset.fkContactEdit,openFamily)));
       if(me.role==='admin'){
-        const holder=panel.querySelector('[data-fk-roster-add]'), plus=fkPlus('Familienkontakt hinzufügen');
-        const slot=document.createElement('div');holder.append(plus,slot);
-        plus.addEventListener('click',()=>{if(!fetching)fkInlineContact(slot,group,redraw);});
+        const holder=panel.querySelector('[data-fk-roster-add]'), plus=fkPlus('Person einladen');
+        holder.append(plus);
+        plus.addEventListener('click',()=>{if(!fetching)fkOpenContactPopup(group,redraw);});
       }
     }).catch(()=>{if(panel.isConnected)panel.textContent='Vorgemerkte Kontakte konnten nicht geladen werden.';});
   };
@@ -3075,7 +3130,7 @@ function fkAttachContactRoster(roster,group){
 async function fkOpenContactBook(group){
   const here=fkContactContext(group);
   if(!here())return;
-  show('Kontakte','<div class="stack" data-fk-solo-book-panel></div>');
+  show('Private Personen','<div class="stack" data-fk-solo-book-panel></div>',{back:me?.active?'account':'fk-solo-account'});
   const panel=modal.querySelector('[data-fk-solo-book-panel]');
   const redraw=async()=>{
     try{
@@ -3083,8 +3138,8 @@ async function fkOpenContactBook(group){
       if(!here()||!panel.isConnected)return;
       panel.innerHTML=`<div class="list">${book.contacts.filter(c=>!c.archived).map(c=>
         `<button type="button" class="button subtle fk-settings-row" data-fk-contact-edit="${esc(c.id)}"><span>${esc(c.name)}</span>${chevron}</button>`).join('')||'<p class="small muted">Noch keine Kontakte.</p>'}</div>`;
-      const plus=fkPlus('Kontakt hinzufügen'), slot=document.createElement('div');panel.append(plus,slot);
-      plus.addEventListener('click',()=>{if(!fetching)fkInlineContact(slot,group,()=>{void redraw();void fkRenderSolo();});});
+      const plus=fkPlus('Person hinzufügen');panel.append(plus);
+      plus.addEventListener('click',()=>{if(!fetching)fkOpenContactPopup(group,()=>{void redraw();void fkRenderSolo();});});
       panel.querySelectorAll('[data-fk-contact-edit]').forEach(b=>b.addEventListener('click',()=>fkManageContact(group,b.dataset.fkContactEdit,()=>fkOpenContactBook(group))));
     }catch(e){if(panel.isConnected)panel.textContent=fkContactError(e);}
   };
@@ -3142,7 +3197,7 @@ modal.addEventListener('submit',event=>{
   if(!live())return;
   const notice=form.querySelector('.form-error');
   if(!solo&&form.hasAttribute('data-fk-file-selected')){
-    if(notice)notice.textContent='Anhänge gehen nur bei echten Familienmitgliedern. Entferne den Anhang oder wähle ein Mitglied.';
+    if(notice)notice.textContent='Anhänge gehen nur bei echten Gruppenmitgliedern. Entferne den Anhang oder wähle ein Mitglied.';
     return;
   }
   void (async()=>{
@@ -3224,4 +3279,206 @@ function fkOpenContactPost(group,c,p,refresh){
     }catch(e2){if(live())note.textContent=fkContactError(e2);}
     finally{button.disabled=false;}
   });
+}
+
+// Familienkonto: kompakte Gruppen und private Standardbank
+var fkSoloFilter, fkSecondDialogOpen;
+
+function fkUiCopy(value){
+  const verySpecific={
+    'Super-Familienadmin':'Gruppenleitung','Super-Familienadmins':'Gruppenleitungen',
+    'Familienadmins':'Gruppenadmins','Familienadmin':'Gruppenadmin',
+    'Familienleitung':'Gruppenleitung','Familienmitgliedern':'Gruppenmitgliedern',
+    'Familienmitglieder':'Gruppenmitglieder','Familienmitglied':'Gruppenmitglied',
+    'Familienkontakt':'Gruppenkontakt','Familienkontakten':'Gruppenkontakten',
+    'Familiennamen':'Gruppennamen','Familienname':'Gruppenname',
+    'Familienzugangs':'Gruppenzugangs','Familienzugang':'Gruppenzugang',
+    'Familienrolle':'Gruppenrolle','Familienrollen':'Gruppenrollen',
+    'Familiensummen':'Gruppensummen','Familieneinkauf':'Gemeinsamer Einkauf',
+    'Beispielfamilie':'Beispielgruppe','Familienkonto':'Zahlungskonto',
+    'Familien':'Gruppen','Familie':'Gruppe','familien':'gruppen','familie':'gruppe'
+  };
+  return String(value).replace(/\b(?:Super-Familienadmins?|Familienadmins?|Familienleitung|Familienmitglied(?:ern|er)?|Familienkontakt(?:en)?|Familiennamen?|Familienzugangs?|Familienrollen?|Familiensummen|Familieneinkauf|Beispielfamilie|Familienkonto|Familien|Familie|familien|familie)\b/g,m=>verySpecific[m]);
+}
+
+function fkMarkRequiredLabels(scope){
+  scope.querySelectorAll('label.field').forEach(label=>{
+    const control=label.querySelector(':scope > input, :scope > select, :scope > textarea');
+    if(!control?.required || label.querySelector('[data-fk-required]')) return;
+    const node=[...label.childNodes].find(n=>n.nodeType===3 && n.textContent.trim());
+    if(!node || node.textContent.trim().endsWith('*')) return;
+    const text=document.createElement('span');
+    text.textContent=node.textContent.trim();
+    const star=document.createElement('span');
+    star.dataset.fkRequired='';star.setAttribute('aria-hidden','true');star.textContent=' *';
+    text.append(star);node.replaceWith(text);
+  });
+}
+
+function fkSecondDialog(title){
+  if(fkSecondDialogOpen || fetching || replacingPage) return null;
+  const dialog=document.createElement('dialog');
+  const trigger=document.activeElement;
+  dialog.className='fk-second-dialog';
+  dialog.setAttribute('aria-labelledby','fk-secondary-title');
+  dialog.innerHTML=`<div class="stack"><div class="dialog-header"><h2 id="fk-secondary-title">${esc(title)}</h2>
+    <div class="fk-dialog-actions"><button type="button" class="button subtle fk-icon-button" data-fk-second-back
+    aria-label="Zurück" title="Zurück">${svg('<path d="M19 12H5m7-7-7 7 7 7"/>')}</button></div></div><div data-fk-second-body></div></div>`;
+  document.body.append(dialog);
+  fkSecondDialogOpen=dialog;
+  const leave=()=>{
+    if(fetching) return;
+    const dirty=[...dialog.querySelectorAll('input,textarea,select')].some(e=>!e.readOnly && e.value!==e.defaultValue);
+    if(!dirty || window.confirm('Ungespeicherte Eingaben verwerfen?')) dialog.close();
+  };
+  dialog.querySelector('[data-fk-second-back]').addEventListener('click',leave);
+  dialog.addEventListener('cancel',e=>{e.preventDefault();leave();});
+  const backdrop=e=>{
+    if(e.target!==dialog) return false;
+    const b=dialog.getBoundingClientRect();
+    return e.clientX<b.left||e.clientX>b.right||e.clientY<b.top||e.clientY>b.bottom;
+  };
+  let outside=false;
+  dialog.addEventListener('pointerdown',e=>{outside=e.isPrimary && e.button===0 && backdrop(e);});
+  dialog.addEventListener('pointercancel',()=>{outside=false;});
+  dialog.addEventListener('click',e=>{if(outside && backdrop(e))leave();outside=false;});
+  dialog.addEventListener('close',()=>{
+    if(fkSecondDialogOpen===dialog) fkSecondDialogOpen=null;
+    dialog.remove();
+    if(trigger instanceof HTMLElement && trigger.isConnected) trigger.focus({preventScroll:true});
+  },{once:true});
+  try { dialog.showModal(); }
+  catch(e){fkSecondDialogOpen=null;dialog.remove();throw e;}
+  return {dialog,body:dialog.querySelector('[data-fk-second-body]'),leave};
+}
+
+function fkOpenContactPopup(group, afterSave){
+  const here=fkContactContext(group);
+  if(!here() || (group!==null && me?.role!=='admin')) return;
+  const popup=fkSecondDialog(group?'Person einladen':'Person anlegen');
+  if(!popup) return;
+  fkInlineContact(popup.body,group,c=>{
+    popup.dialog.close();
+    if(here())afterSave?.(c);
+  },null,null,popup.leave);
+  fkMarkRequiredLabels(popup.body);
+  popup.dialog.addEventListener('keydown',e=>{
+    if(e.key==='Enter' && e.target.matches?.('input')){
+      e.preventDefault();popup.body.querySelector('[data-fk-cn-save]')?.click();
+    }
+  });
+}
+
+function fkContactFilterRows(rows, key){
+  const today=fkBerlinDay();
+  const end=new Date(`${today}T12:00:00Z`);end.setUTCDate(end.getUTCDate()+29);
+  const through=end.toISOString().slice(0,10);
+  return rows.filter(p=>key==='done'?p.state!=='open':p.state==='open'&&
+    (key==='late'?p.due<today:key==='soon'?p.due>=today&&p.due<=through:
+     key==='pay'?p.side==='pay':key==='get'?p.side==='get':true));
+}
+
+function fkAddGroupToolbar(){
+  const slot=root.querySelector('[data-fk-group-add]');
+  if(!slot || !familyId || demo || me?.role!=='admin') return;
+  const group=familyId, add=fkPlus('Person einladen');slot.replaceWith(add);
+  add.addEventListener('click',()=>fkOpenContactPopup(group,()=>render()));
+}
+
+function fkGroupKindApi(action,args={}){
+  return fkInviteDeadline(familyData('fk_group_kind',{action_arg:action,...args}),8000,'FK-GROUP-KIND');
+}
+
+function fkDecorateSpacePicker(){
+  const panel=modal.querySelector('[data-fk-spaces]');
+  if(!panel)return;
+  const actor=fkContactActor;
+  void fkGroupKindApi('list').then(rows=>{
+    if(fkContactActor!==actor||!panel.isConnected||!modal.open)return;
+    const types=new Map(rows.map(x=>[x.id,x.kind]));
+    panel.querySelectorAll('button[data-fk-space]').forEach(b=>{
+      const kind=types.get(b.dataset.fkSpace);
+      if(!kind)return;
+      const label=b.querySelector('span'), sub=document.createElement('small');
+      sub.className='small muted';sub.textContent=kind;
+      label.append(document.createElement('br'),sub);
+    });
+  }).catch(()=>{});
+}
+
+function fkGroupKindField(value=''){
+  const field=document.createElement('label');field.className='field';
+  field.innerHTML=`Gruppentyp<input name="group_type" maxlength="32" placeholder="z. B. WG, Reise oder Verein" value="${esc(value)}">`;
+  return field;
+}
+
+function fkAddGroupKindPanel(roster,group){
+  const here=fkContactContext(group), slot=document.createElement('div');
+  slot.className='fk-kind-panel'; roster.prepend(slot);
+  void fkGroupKindApi('list').then(rows=>{
+    if(!here()||!slot.isConnected)return;
+    const data=rows.find(x=>x.id===group);
+    if(!data)return;
+    if(data.kind){ const tag=document.createElement('span');tag.className='badge';tag.textContent=data.kind;slot.append(tag); }
+    if(!data.can_edit)return;
+    const b=document.createElement('button');b.type='button';b.className='button subtle';b.textContent='Gruppentyp ändern';slot.append(b);
+    b.addEventListener('click',()=>{
+      if(!here()||!slot.isConnected)return;
+      const popup=fkSecondDialog('Gruppentyp ändern');if(!popup)return;
+      const form=document.createElement('form');form.className='stack';
+      form.append(fkGroupKindField(data.kind||''));
+      form.insertAdjacentHTML('beforeend','<p class="form-error" role="alert"></p><button type="submit" class="button primary">Speichern</button>');
+      popup.body.append(form);
+      form.addEventListener('submit',async e=>{
+        e.preventDefault();e.stopPropagation();if(fetching||!here())return;
+        fetching=true;
+        const submit=form.querySelector('button');submit.disabled=true;
+        try{await fkGroupKindApi('save',{family_arg:group,kind_arg:form.elements.group_type.value});
+          if(here()&&popup.dialog.open){popup.dialog.close();openFamily();info('Gruppentyp gespeichert.');}
+        }catch(e){if(form.isConnected)form.querySelector('p').textContent=message(e);}
+        finally{fetching=false;submit.disabled=false;}
+      });
+    });
+  }).catch(()=>{});
+}
+
+function fkShowSoloAccount(){
+  show('',`<div class="fk-account-actions">
+    ${settingsRow('Bankverbindung für Gruppen','','fk-shared-bank')}
+    ${settingsRow('Private Personen verwalten','','fk-solo-book')}
+    ${btn('Abmelden','logout')}
+  </div>`,{variant:'account',leading:'<h2 id="dialog-title" class="sr-only">Konto</h2>'});
+}
+
+async function fkOpenSharedBank(){
+  const actor=fkContactActor;
+  if(!actor||demo||inviteToken)return;
+  const back=me?.active?'profile':'fk-solo-account';
+  show('Bankverbindung für Gruppen','<p data-fk-default-bank>Wird geladen …</p>',{back});
+  const loading=modal.querySelector('[data-fk-default-bank]');
+  try{
+    const bank=await fkInviteDeadline(familyData('fk_bank_default_self'),8000,'FK-BANK-DEFAULT');
+    if(fkContactActor!==actor||!loading.isConnected||!modal.open)return;
+    show('Bankverbindung für Gruppen',`<form class="stack" data-fk-default-bank-form>
+      <p class="small muted">Nur wer dir in einer eurer Gruppen einen offenen Betrag schuldet, kann diese IBAN beim Bezahlen sehen. Eine dort separat gespeicherte IBAN hat Vorrang.</p>
+      <label class="field">Kontoinhaber laut Bank<input name="holder" maxlength="70" value="${esc(bank?.holder)}" required autocomplete="off"></label>
+      <label class="field">IBAN<input name="iban" maxlength="48" value="${esc(bank?.iban)}" required autocomplete="off" autocapitalize="characters" spellcheck="false"></label>
+      <p class="form-error" role="alert"></p><button class="button primary" type="submit" value="save">Für meine Gruppen speichern</button>
+      ${bank?'<button class="button subtle danger" type="submit" value="remove" formnovalidate>Gruppenübergreifende IBAN entfernen</button>':''}
+    </form>`,{back});
+    const form=modal.querySelector('[data-fk-default-bank-form]');
+    form.addEventListener('submit',async e=>{
+      e.preventDefault();e.stopPropagation();
+      if(fetching||fkContactActor!==actor)return;
+      const remove=e.submitter?.value==='remove';
+      if(remove&&!window.confirm('Gruppenübergreifende IBAN entfernen? Separat hinterlegte Bankverbindungen bleiben gültig.'))return;
+      const args=remove?{action_arg:'remove'}:{action_arg:'save',holder_arg:form.elements.holder.value,iban_arg:form.elements.iban.value};
+      const controls=[...form.querySelectorAll('button')];fetching=true;controls.forEach(b=>b.disabled=true);
+      try {
+        await fkInviteDeadline(familyData('fk_bank_default_self',args),10000,'FK-BANK-DEFAULT');
+        if(form.isConnected&&modal.open&&fkContactActor===actor){modal.close();info(remove?'Standard-Bankverbindung entfernt.':'Standard-Bankverbindung gespeichert.');}
+      }catch(e){if(form.isConnected)form.querySelector('[role="alert"]').textContent=message(e);}
+      finally{fetching=false;controls.forEach(b=>b.disabled=false);}
+    });
+  }catch(e){if(loading.isConnected)loading.textContent=message(e);}
 }

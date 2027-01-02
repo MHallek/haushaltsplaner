@@ -274,3 +274,27 @@ body.fk-glow-ready::before {
 @media (max-width: 350px) {
   .split:has(> .field > input[type="date"][name="due"]) { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* Familienkonto: kompakte Gruppen und private Standardbank */
+.top .fk-context-head { flex:0 1 auto; justify-content:flex-start; gap:8px; overflow:hidden; }
+.top .fk-context-logo { display:inline-grid; flex:none; }
+.top .button.fk-context-switch { display:flex; align-items:center; justify-content:flex-start; gap:7px; min-width:0; padding-inline:8px; border-color:transparent; text-align:left; }
+.fk-context-switch .fk-context-title { display:block; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:var(--m); }
+.fk-context-switch svg { width:17px; height:17px; flex:none; color:var(--muted); }
+.top .fk-context-head + .button { flex:none; }
+.fk-post-toolbar.fk-compact-actions { gap:6px; }
+.fk-post-toolbar.fk-compact-actions .fk-compact-person { flex:0 1 9rem; min-width:3.1rem; }
+.fk-post-toolbar.fk-compact-actions .fk-compact-filter { flex:0 1 7rem; min-width:3.2rem; }
+.fk-post-toolbar.fk-compact-actions select { width:100%; min-width:0; }
+.fk-post-toolbar.fk-compact-actions .fk-contact-plus.button { margin-inline-start:0; padding:0; }
+.fk-post-toolbar.fk-compact-actions > .button.primary { margin-inline-start:auto; }
+.fk-post-toolbar.fk-compact-actions [hidden], .fk-compact-actions + .list[hidden] { display:none; }
+.fk-second-dialog .fk-contact-fields { border:0; padding:0; }
+.fk-second-dialog .fk-contact-fields legend, .fk-second-dialog [data-fk-cn-close][hidden] { display:none; }
+.fk-second-dialog .fk-contact-fields .split { grid-template-columns:minmax(0,1fr); }
+.fk-kind-panel:not(:empty) { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding-bottom:8px; }
+[data-fk-required] { color:var(--accent); }
+@media (max-width:360px) {
+  .fk-post-toolbar.fk-compact-actions { gap:4px; }
+  .fk-post-toolbar.fk-compact-actions > .button.primary { padding-inline:7px; }
+}
