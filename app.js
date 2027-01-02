@@ -712,8 +712,83 @@ function rememberFamily(actor,id){
 function rememberedFamily(actor){
   try{return localStorage.getItem(`fk-family-${config.url}-${actor}`);}catch{return null;}
 }
+// Familienkonto: freiwillige IBAN-Einrichtung
+const fkBankIntroSeen = new Set();
+
+function fkClearBankIntro(session) {
+    if (!session || session.user.id !== fkActor) fkBankIntroSeen.clear();
+  }
+
+async function fkMaybeBankIntro(actor, group, token) {
+    const key = `${actor}:${group}`;
+    const current = () => token === generation && me?.active &&
+      me.id === actor && familyId === group && !inviteToken && !replacingPage;
+
+    if (demo || !current() || modal.open || fkBankIntroSeen.has(key)) return;
+
+    let bank;
+    try {
+      bank = await fkInviteDeadline(
+        familyData('fk_bank_self', {family_arg: group}),
+        8000, 'FK-BANK-INTRO'
+      );
+    } catch {
+      return; // Bei einem Ladefehler nicht behaupten, dass die IBAN fehlt.
+    }
+
+    if (!current() || modal.open || fetching || document.hidden ||
+        fkBankIntroSeen.has(key)) return;
+
+    fkBankIntroSeen.add(key);
+    if (bank !== null) return;
+
+    show('Bankverbindung hinterlegen', `<form class="stack" data-form="fk-bank-intro">
+      <p class="small muted">Optional für <strong>${esc(familyName || 'diese Familie')}</strong>.
+        Damit kann dir ein Familienmitglied Geld per GiroCode überweisen,
+        wenn es dir einen offenen Betrag schuldet.</p>
+      <label class="field">Kontoinhaber laut Bank
+        <input required name="holder" maxlength="70" autocomplete="off">
+      </label>
+      <label class="field">IBAN
+        <input required name="iban" maxlength="48" autocomplete="off"
+          autocapitalize="characters" spellcheck="false">
+      </label>
+      <p class="form-error" role="alert"></p>
+      <button class="button primary" type="submit">Bankverbindung speichern</button>
+      ${btn('Später','close')}
+    </form>`);
+  }
+
+async function fkSaveBankIntro(form, input) {
+    const actor = me?.id, group = familyId;
+    const current = () => form.isConnected && modal.open &&
+      me?.active && me.id === actor && familyId === group;
+    if (demo || !actor || !group || !current()) return;
+
+    const holder = String(input.get('holder') ?? '').trim();
+    const iban = String(input.get('iban') ?? '').trim();
+    if (!holder || !iban) throw Error('Gib Kontoinhaber und IBAN ein.');
+
+    const existing = await familyData('fk_bank_self', {family_arg: group});
+    if (!current()) return;
+    if (existing !== null) {
+      modal.close();
+      info('Es ist bereits eine Bankverbindung hinterlegt.');
+      return;
+    }
+
+    await familyData('fk_bank_self', {
+      family_arg: group, command_arg: 'save', holder_arg: holder, iban_arg: iban
+    });
+    if (current()) {
+      modal.close();
+      info('Bankverbindung gespeichert.');
+    }
+  }
+
 async function load(session,preferredFamily){
   const token=++generation;
+  fkClearBankIntro(session);
   fkAttachSession(session);
   if(!session){fkEmailRequest=null;email='';accountEmail='';familyName=undefined;familyId=null;families=[];if(modal.open)modal.close();login();return;}
   const actor=session.user.id;
@@ -757,6 +832,7 @@ async function load(session,preferredFamily){
   if(token!==generation)return;
   fkDrafts=Array.isArray(drafts)?drafts:null;
   [me,members,posts]=[profile,people,items]; render();
+    void fkMaybeBankIntro(actor, group.id, token).catch(() => {});
   }catch(err){
     if(token!==generation)return;
     [me,members,posts]=[null,[],[]]; families=[];familyId=null;familyName=undefined;
@@ -873,6 +949,7 @@ async function submit(form,input,submitter){
     if(inviteToken===token)inviteToken='';
     await reload(joined); info('Willkommen im Familienkonto.'); return;
   }
+  if(form.dataset.form==='fk-bank-intro')return fkSaveBankIntro(form,input);
   if(form.dataset.form==='fk-bank-profile')return fkSaveBankProfile(form,input,submitter);
   if(form.dataset.form.startsWith('fk-tools-'))return fkSubmitTool(form,input);
   if(form.dataset.form==='assign-draft')return fkSubmitDraft(form,input,submitter);
