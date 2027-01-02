@@ -185,7 +185,7 @@ function render() {
           </label>
           ${btn('+ Posten','fk-new-menu','primary','aria-haspopup="dialog"')}
         </div>
-        <div class="list">${view.length?view.map(card).join(''):'<p class="panel empty muted">Keine passenden Posten.</p>'}</div>
+        <div class="list">${view.length?fkOverviewCards(view,today):'<p class="panel empty muted">Keine passenden Posten.</p>'}</div>
       </section>
       ${fkBulkCards(posts.filter(p => pending(p)?.bulk_id))}
       ${individualWaiting.length && filter!=='done' ? `<section class="section" aria-label="Wartet auf Bestätigung">
@@ -612,6 +612,52 @@ async function fkSubmitTool(form,input){
   if(demo) Object.assign(d,draft);
   else await fkTools('draft-edit',id,{...draft,revision:d.revision});
   return finish('Entwurf gespeichert.');
+}
+
+// Familienkonto: wiederkehrende Posten gruppieren
+function fkOverviewCards(rows, today) {
+  if (filter === 'done') return rows.map(card).join('');
+
+  const groups = new Map();
+  const entries = [];
+  for (const p of rows) {
+    if (!p.series_id) {
+      entries.push(p);
+      continue;
+    }
+    const key = JSON.stringify([p.series_id, p.payer, p.recipient]);
+    if (!groups.has(key)) {
+      const group = [];
+      groups.set(key, group);
+      entries.push(group);
+    }
+    groups.get(key).push(p);
+  }
+
+  return entries.map(entry => {
+    if (!Array.isArray(entry)) return card(entry);
+
+    const first = entry[0]; // Die Übersicht sortiert bereits nach Fälligkeit.
+    const overdue = entry.filter(p => p.due < today).length;
+    const count = `${entry.length} ${entry.length === 1 ? 'offener Termin' : 'offene Termine'}`;
+    const repeat = svg('<path d="m17 2 4 4-4 4M3 11V9a3 3 0 0 1 3-3h15m-14 8-4 4 4 4m14-9v2a3 3 0 0 1-3 3H3"/>');
+    return `<details class="fk-overview-series">
+      <summary class="entry">
+        <span class="dot ${mine(first) ? '' : 'in'}" aria-hidden="true">${repeat}</span>
+        <span class="meta">
+          <strong>${esc(first.title)}</strong>
+          <span class="sr-only">Wiederkehrender Posten. </span>
+          <span class="small muted">${esc(direction(first))} · ${shortDay(first.due)}</span>
+          <span class="status small${overdue ? ' late' : ''}">${count}${overdue ? ` · ${overdue} überfällig` : ''}</span>
+        </span>
+        <span class="amount fk-series-amount">
+          <strong>${money(available(first))}</strong>
+          <span class="fk-series-chevron" aria-hidden="true"></span>
+        </span>
+      </summary>
+      <div class="list fk-series-terms">${entry.map(card).join('')}</div>
+    </details>`;
+  }).join('');
 }
 
 function card(p){

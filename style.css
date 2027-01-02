@@ -144,3 +144,27 @@ body.fk-glow-ready::before {
   align-items: flex-start;
   min-height: 44px;
 }
+
+/* Familienkonto: wiederkehrende Posten gruppieren */
+.fk-overview-series { min-width: 0; }
+.fk-overview-series > summary {
+  cursor: pointer;
+  list-style: none;
+}
+.fk-overview-series > summary::-webkit-details-marker { display: none; }
+.fk-overview-series .dot svg { width: 18px; height: 18px; }
+.fk-series-amount { display: grid; justify-items: end; gap: 7px; }
+.fk-series-chevron {
+  width: 8px;
+  height: 8px;
+  margin-inline-end: 3px;
+  border-right: 1.5px solid var(--muted);
+  border-bottom: 1.5px solid var(--muted);
+  transform: rotate(45deg);
+}
+.fk-overview-series[open] > summary .fk-series-chevron { transform: rotate(225deg); }
+.fk-series-terms {
+  margin: 8px 0 0 9px;
+  padding-inline-start: 8px;
+  border-inline-start: 2px solid var(--line);
+}
