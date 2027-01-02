@@ -125,167 +125,6 @@ function fkActionIcon(kind, action, label){
     (kind === 'cancel' ? '' : ' aria-haspopup="dialog"'));
 }
 
-// Familienkonto: gemeinsame Verrechnung
-const fkNetForms=new WeakMap();
-function fkDueBalance(recipient, rows){
-  const today = fkBerlinDay();
-  const credit = posts.some(p=>p.payer===recipient && p.recipient===me.id &&
-    p.due<=today && !finished(p) && !pending(p) && available(p)>0);
-  return rows.some(p=>p.due<=today) && credit
-    ? btn('Verrechnung prüfen',`fk-net-preview:${esc(recipient)}`,'primary','aria-haspopup="dialog"') : '';
-}
-
-function fkNetCards(waiting){
-  const items = new Map();
-  for(const p of waiting){
-    const x = pending(p);
-    if(x?.settlement_id) items.set(x.settlement_id,{peer:fkOther(p),state:x.settlement_state});
-  }
-  if(!items.size) return '';
-  return `<section class="section stack" aria-label="Laufende Verrechnungen">${[...items].map(([id,x])=>{
-    const label=x.state==='prepared'?'Überweisung vorbereitet':x.state==='review'?'Klärung offen':'Wartet auf Bestätigung';
-    return settingsRow(`Verrechnung · ${name(x.peer)}`,label,`fk-net-open:${esc(id)}`);
-  }).join('')}</section>`;
-}
-
-function fkNetRpc(command,group,args){
-  return fkInviteDeadline(familyData('fk_net_settle',{
-    command_arg:command,family_arg:group,...args
-  }),12000,'FK-NET');
-}
-
-async function fkOpenNet(mode,id){
-  if(demo || !me?.active || !familyId) return;
-  const actor=me.id, group=familyId;
-  const same=()=>me?.id===actor && familyId===group;
-  show('Verrechnung','<div data-fk-net-loading role="status">Wird geladen …</div>');
-  const loading=modal.querySelector('[data-fk-net-loading]');
-  try{
-    const result=await fkNetRpc(mode,group,mode==='preview'?{other_arg:id}:{id_arg:id});
-    if(!same() || !loading.isConnected || !modal.open) return;
-    fkRenderNet(result,{actor,group,same,request:uid()},mode==='preview'?id:null);
-  }catch(e){
-    if(same() && loading.isConnected) loading.textContent=e?.code==='PGRST202'
-      ? 'Das Supabase-Update für Verrechnungen fehlt noch.' : message(e);
-  }
-}
-
-function fkRenderNet(d,ctx,peer=null){
-  const quote=peer!==null, sent=quote || d.payer===ctx.actor;
-  const signed=sent ? d.net : -d.net;
-  const other=peer ?? (sent?d.recipient:d.payer);
-  const amount=money(Math.abs(signed));
-  const label=quote ? (signed>0?'Du würdest überweisen':signed<0?'Du würdest bekommen':'Kein Restbetrag') :
-    (sent?'An '+name(other):'Von '+name(other));
-  const state={prepared:'Überweisung vorbereitet',reported:'Wartet auf Bestätigung',review:'Klärung offen',
-    confirmed:'Verrechnung abgeschlossen',voided:'Verrechnung aufgehoben'}[d.state];
-  const button=(value,text,kind='primary')=>
-    `<button type="submit" class="button ${kind}" value="${value}">${esc(text)}</button>`;
-  let buttons='', text='';
-
-  if(quote){
-    if(!Number(d.sent) || !Number(d.credit)){
-      text='Inzwischen gibt es keine fälligen Gegenposten mehr. Lade die Übersicht neu.';
-    }else if(signed>0 && signed<=99999999){
-      text='Die angezeigten Posten werden für Einzelzahlungen gesperrt. Hast du davon schon etwas überwiesen, melde zuerst die Einzelzahlung.';
-      buttons=button('start','Verrechnen & GiroCode vorbereiten');
-    }else if(signed>0){
-      text='Der Restbetrag liegt über dem Limit für diese Verrechnung.';
-    }else{
-      text=signed<0?'Die Person, die den Rest schuldet, startet die Verrechnung.':
-        'Bei genau 0 € ist die Verrechnung in dieser Version noch nicht verfügbar.';
-    }
-  }else if(d.state==='prepared'){
-    text=sent?'Nur in der Banking-App überweisen. Wenn du schon überwiesen hast, nicht erneut senden.':
-      'Die andere Person hat die Überweisung vorbereitet, aber noch nicht als gesendet gemeldet.';
-    if(sent) buttons=button('report',`Ich habe ${amount} überwiesen`)+
-      button('release','Nicht überwiesen · aufheben','subtle');
-  }else if(d.state==='reported' || d.state==='review'){
-    text=d.state==='review'?'Der Eingang ist noch nicht geklärt. Nicht erneut überweisen.':
-      sent?'Die andere Person prüft den Eingang. Nicht erneut überweisen.':
-        'Bestätige nur, wenn Betrag und Verwendungszweck auf deinem Konto stimmen.';
-    if(!sent){
-      buttons=button('confirm',`${amount} erhalten & verrechnen`);
-      if(d.state==='reported') buttons+=button('review','Noch nicht erhalten','subtle');
-    }else if(d.state==='review'){
-      buttons=button('release','Definitiv nicht überwiesen · aufheben','subtle');
-    }
-  }
-
-  const details = [true,false].map(out=>{
-    const rows=d.items.filter(x=>(x.payer===ctx.actor)===out);
-    return rows.length?`<div class="stack"><strong>${out?'Du zahlst':'Du bekommst'}</strong>${rows.map(x=>
-      `<div class="person small"><span>${esc(x.title)}<br><span class="muted">${esc(shortDay(x.due))}</span></span><strong>${money(x.cents)}</strong></div>`).join('')}</div>`:'';
-  }).join('');
-
-  show(quote?`Verrechnung mit ${name(other)}`:state,`<div class="panel fk-payment-summary">
-    <span class="small muted">${esc(label)}</span><strong class="sum">${amount}</strong>
-    ${quote?`<span class="small muted">Du zahlst ${money(d.sent)} · Du bekommst ${money(d.credit)}</span>`:''}
-    ${d.reference?`<span class="small muted">Verwendungszweck: ${esc(d.reference)}</span>`:''}
-  </div>
-  ${text?`<p class="small muted">${esc(text)}</p>`:''}
-  ${!quote && d.state==='prepared' && sent?'<div class="stack" data-fk-net-qr></div>':''}
-  <details class="fk-payment-more" ${quote?'open':''}><summary>Einbezogene Posten</summary><div class="stack">${details}</div></details>
-  ${buttons?`<form class="stack" data-form="fk-net"><p class="form-error" role="alert"></p>${buttons}</form>`:''}`);
-
-  const form=modal.querySelector('form[data-form="fk-net"]');
-  if(form) fkNetForms.set(form,{d,ctx,peer});
-  if(!quote && d.state==='prepared' && sent) fkRenderNetQr(d,ctx);
-}
-
-function fkRenderNetQr(d,ctx){
-  const panel=modal.querySelector('[data-fk-net-qr]');
-  const bank=d.bank;
-  if(!bank){
-    panel.textContent='Bankverbindung nicht mehr verfügbar oder geändert. Verwende keinen alten QR-Code. Prüft zuerst, ob die Zahlung schon unterwegs ist.';
-    return;
-  }
-  const hint=document.createElement('p');
-  hint.className='small muted';
-  hint.textContent='Empfänger, IBAN, Betrag und Verwendungszweck in der Banking-App prüfen.';
-  panel.innerHTML=`<p class="small muted">${esc(bank.holder)} · ${esc(bank.iban.match(/.{1,4}/g).join(' '))}</p>`;
-  panel.append(hint);
-  try{
-    const amount=`${Math.floor(d.net/100)}.${pad(d.net%100)}`;
-    const payload=['BCD','002','1','SCT','',bank.holder,bank.iban,`EUR${amount}`,'','',bank.purpose].join('\n');
-    const img=document.createElement('img');
-    img.src=fkBankQrImage(payload);
-    img.alt='GiroCode zur Verrechnung';
-    img.style.cssText='display:block;width:100%;max-width:250px;height:auto;margin-inline:auto';
-    const save=document.createElement('a');
-    save.href=img.src;
-    save.download='familienkonto-verrechnung.png';
-    save.className='button primary';
-    save.style.textAlign='center';
-    save.textContent='QR-Code speichern';
-    fkGuardBankQr({bank,p:{recipient:d.recipient},group:ctx.group,same:ctx.same,panel,img,save,
-      refresh:async()=> (await fkNetRpc('open',ctx.group,{id_arg:d.id})).bank});
-  }catch{
-    hint.textContent='GiroCode nicht verfügbar. Prüfe die Überweisungsdaten direkt mit der anderen Person.';
-  }
-}
-
-async function fkSubmitNet(form,submitter){
-  const entry=fkNetForms.get(form), action=submitter?.value;
-  if(!entry || !action || !entry.ctx.same()) return;
-  const {d,ctx,peer}=entry;
-  if(action==='release' && !window.confirm(
-    'Nur aufheben, wenn definitiv kein Geld gesendet wurde. Einen gespeicherten QR-Code danach nicht mehr verwenden. Aufheben?'
-  )) return;
-  const args=action==='start'?{other_arg:peer,id_arg:ctx.request,quote_arg:d}:{id_arg:d.id};
-  let result;
-  try{
-    result=await fkNetRpc(action,ctx.group,args);
-  }catch(e){
-    if(e?.code==='FK-NET') throw Error('Antwort ausgeblieben. Lade die Übersicht neu oder wiederhole dieselbe Aktion. Nicht erneut überweisen.');
-    throw e;
-  }
-  if(!form.isConnected || !modal.open || !ctx.same()) return;
-  if(!result?.id) throw Error('Status nicht verfügbar. Lade die Übersicht neu. Nicht erneut überweisen.');
-  await reload();
-  if(form.isConnected && modal.open && ctx.same()) fkRenderNet(result,ctx);
-}
-
 function fkPayableTo(recipient) {
     if (!me?.active || !members.some(m => m.id === recipient && m.active && m.id !== me.id)) return [];
     return posts
@@ -304,7 +143,6 @@ function render() {
     const sorted = own.filter(p => !finished(p))
       .sort((a, b) => a.due.localeCompare(b.due) || a.id.localeCompare(b.id));
     const waiting = sorted.filter(p => pending(p));
-  const individualWaiting=waiting.filter(p=>!pending(p)?.settlement_id);
     const open = sorted.filter(p => !pending(p));
     const today = day();
     const late = open.filter(p => p.due < today);
@@ -348,10 +186,9 @@ function render() {
         </div>
         <div class="list">${view.length?view.map(card).join(''):'<p class="panel empty muted">Keine passenden Posten.</p>'}</div>
       </section>
-      ${fkNetCards(waiting)}
-    ${individualWaiting.length && filter!=='done' ? `<section class="section" aria-label="Wartet auf Bestätigung">
+      ${waiting.length && filter!=='done' ? `<section class="section" aria-label="Wartet auf Bestätigung">
         <div class="section-head"><h2>Wartet auf Bestätigung</h2></div>
-        <div class="list">${individualWaiting.map(card).join('')}</div>
+        <div class="list">${waiting.map(card).join('')}</div>
       </section>` : ''}
       ${!selected || single ? fkDraftSection() : ''}
       ${demo?'<footer class="small muted fk-dash-footer">Beispieldaten · Änderungen gehen beim Neuladen verloren.</footer>':''}`,
@@ -378,8 +215,7 @@ function fkOpenPersonPay(recipient, fromBack = false) {
     if (demo) return;
     const rows = fkPayableTo(recipient), today = day();
     if (!rows.length) return;
-    const balance = fkDueBalance(recipient, rows);
-    if (!balance && !fromBack && rows.length === 1 && rows[0].due <= today) {
+    if (!fromBack && rows.length === 1 && rows[0].due <= today) {
       return fkOpenBankPayment(rows[0].id);
     }
 
@@ -394,7 +230,6 @@ function fkOpenPersonPay(recipient, fromBack = false) {
     show(`An ${name(recipient)} zahlen`, `<div class="panel fk-payment-summary">
       <span class="small muted">Insgesamt offen</span><strong class="sum">${money(fkTotal(rows))}</strong>
     </div>
-    ${balance}
     ${list(rows.filter(p => p.due <= today), 'Jetzt fällig')}
     ${list(rows.filter(p => p.due > today), 'Später fällig')}
     <p class="small muted">Wähle einen Posten für den GiroCode.</p>`);
@@ -575,7 +410,7 @@ async function fkSubmitTool(form,input){
 
 function card(p){
   const overdue=p.due<day()&&!finished(p)&&!pending(p);
-  const state=p.cancelled?'Storniert':finished(p)?'Erledigt':pending(p)?.settlement_id?'In Verrechnung':pending(p)?'Bestätigung offen':overdue?'Überfällig':p.due===day()?'Heute fällig':'Offen';
+  const state=p.cancelled?'Storniert':finished(p)?'Erledigt':pending(p)?'Bestätigung offen':overdue?'Überfällig':p.due===day()?'Heute fällig':'Offen';
   return `<button type="button" class="entry" data-do="detail:${esc(p.id)}"><span class="dot ${mine(p)?'':'in'}" aria-hidden="true">${mine(p)?'↗':'↙'}</span><span class="meta"><strong>${esc(p.title)}</strong><span class="small muted">${esc(direction(p))} · ${shortDay(p.due)}</span></span><span class="amount"><strong>${money(finished(p)?p.amount:available(p))}</strong><span class="status small ${overdue?'late':finished(p)&&!p.cancelled?'done':''}">${state}${overdue&&pending(p)?'<span class="sr-only">, überfällig</span>':''}</span></span></button>`;
 }
 function openNew(back='close'){
@@ -602,7 +437,7 @@ function openNew(back='close'){
 function openDetail(p) {
     const report = pending(p), rest = available(p), done = finished(p);
     const outgoing = mine(p);
-    const state = p.cancelled ? 'Storniert' : done ? 'Erledigt' : report?.settlement_id ? 'In Verrechnung' : report ? 'Bestätigung offen' : 'Offen';
+    const state = p.cancelled ? 'Storniert' : done ? 'Erledigt' : report ? 'Bestätigung offen' : 'Offen';
     const amount = done ? p.amount : rest;
     const who = outgoing ? `An ${name(p.recipient)}` : `Von ${name(p.payer)}`;
 
@@ -617,9 +452,7 @@ function openDetail(p) {
     </div>`).join('');
 
     let actions = '';
-    if (report?.settlement_id) {
-      actions=btn('Verrechnung öffnen',`fk-net-open:${esc(report.settlement_id)}`,'primary');
-    } else if (report && !p.cancelled) {
+    if (report && !p.cancelled) {
       actions = `<p class="small muted">${money(report.amount)} als gezahlt gemeldet.</p>`;
       if (!outgoing) actions += `<form class="stack" data-form="decide" data-id="${esc(p.id)}" data-payment="${esc(report.id)}">
         <p class="form-error" role="alert"></p>
@@ -1128,7 +961,6 @@ async function submit(form,input,submitter){
     await reload(joined); info('Willkommen im Familienkonto.'); return;
   }
   if(form.dataset.form==='fk-bank-intro')return fkSaveBankIntro(form,input);
-  if(form.dataset.form==='fk-net')return fkSubmitNet(form,submitter);
   if(form.dataset.form==='fk-bank-profile')return fkSaveBankProfile(form,input,submitter);
   if(form.dataset.form.startsWith('fk-tools-'))return fkSubmitTool(form,input);
   if(form.dataset.form==='assign-draft')return fkSubmitDraft(form,input,submitter);
@@ -1219,8 +1051,6 @@ document.addEventListener('click',async e=>{
   if(action==='fk-split')return fkOpenSplit();
   if(action==='fk-reminders')return fkOpenReminders();
   if(action==='fk-bank-profile')return fkOpenBankProfile();
-  if(action==='fk-net-preview')return fkOpenNet('preview',id);
-  if(action==='fk-net-open')return fkOpenNet('open',id);
   if(action==='fk-person-pay')return fkOpenPersonPay(id);
   if(action==='fk-open-report')return fkOpenPaymentReport(id);
   if(action==='fk-bank-pay-list')return fkOpenBankPayment(id,true);
@@ -2156,7 +1986,7 @@ async function fkOpenBankPayment(id,fromList=false){
 }
 
 // Familienkonto: Bankverbindung abgleichen
-function fkGuardBankQr({bank,p,group,same,panel,img,save,refresh}){
+function fkGuardBankQr({bank,p,group,same,panel,img,save}){
   const current=()=>same() && panel.isConnected && modal.open;
   const revision=bank.revision;
   const valid=typeof revision==='string' &&
@@ -2202,7 +2032,9 @@ function fkGuardBankQr({bank,p,group,same,panel,img,save,refresh}){
     confirm.disabled=true;
     text.textContent='Aktuelle Überweisungsdaten werden geprüft …';
     try{
-      const fresh=await fkInviteDeadline(refresh ? refresh() : familyData('fk_bank_for_post',{family_arg:group,post_arg:p.id}),10000,'FK-BANK');
+      const fresh=await fkInviteDeadline(familyData('fk_bank_for_post',{
+        family_arg:group,post_arg:p.id
+      }),10000,'FK-BANK');
       if(!current()) return;
       if(!fresh || ['revision','holder','iban','amount','purpose'].some(k=>fresh[k]!==bank[k])){
         title.textContent='Überweisungsdaten haben sich geändert';
