@@ -168,3 +168,22 @@ body.fk-glow-ready::before {
   padding-inline-start: 8px;
   border-inline-start: 2px solid var(--line);
 }
+
+/* Familienkonto: kompakter Kachelabstand */
+.tiles .tile {
+  position: relative;
+  align-content: start;
+  row-gap: 4px;
+}
+.tiles .tile .fk-tile-heading {
+  min-height: 0;
+}
+.tiles .tile .fk-tile-heading > .fk-action-pay {
+  position: absolute;
+  inset-block-start: 8px;
+  inset-inline-end: 8px;
+}
+.tiles .tile .fk-tile-heading:has(> .fk-action-pay),
+.tiles .tile .fk-tile-heading:has(> .fk-action-pay) + .sum {
+  padding-inline-end: 44px;
+}
