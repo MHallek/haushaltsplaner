@@ -222,17 +222,22 @@ function fkOffsetRpc(ctx,command,id,extra={}) {
   }),12000,'FK-BULK');
 }
 
+// Familienkonto: Zahlungsauswahl nebeneinander
+function fkBulkChoiceRow(p, credit = false) {
+  return `<label class="fk-share-choice fk-bulk-choice">
+    <input type="checkbox" ${credit?'data-fk-offset ':''}value="${esc(p.id)}" checked>
+    <strong class="fk-bulk-choice-title">${esc(p.title)}</strong>
+    <strong class="fk-bulk-choice-amount">${credit?'−':''}${money(available(p))}</strong>
+    <span class="small muted fk-bulk-choice-date">${shortDay(p.due)}</span>
+  </label>`;
+}
+
 function fkOffsetChoices(rows) {
   if (!rows.length) return '';
-  return `<details class="fk-payment-more"><summary>Gegenposten verrechnen</summary>
-    <fieldset class="fk-share-list"><legend>Das schuldet dir die andere Person</legend>
-    ${rows.map(p=>`<label class="fk-share-choice">
-      <input type="checkbox" data-fk-offset value="${esc(p.id)}">
-      <span style="min-width:0;overflow-wrap:anywhere"><strong>${esc(p.title)}</strong><br>
-        <span class="small muted">${shortDay(p.due)}</span></span>
-      <strong style="margin-inline-start:auto;white-space:nowrap">−${money(available(p))}</strong>
-    </label>`).join('')}</fieldset>
-  </details>`;
+  return `<fieldset class="fk-share-list fk-bulk-fieldset">
+    <legend>Gegenposten</legend>
+    ${rows.map(p => fkBulkChoiceRow(p,true)).join('')}
+  </fieldset>`;
 }
 
 function fkBulkItemList(data,actor) {
@@ -260,17 +265,13 @@ function fkOpenPersonPay(recipient, fromBack = false) {
   const ctx = fkBulkContext();
   const request = uid();
   show(`An ${name(recipient)} zahlen`, `<div class="stack" data-fk-bulk-select>
-    <fieldset class="fk-share-list">
-      <legend>Jetzt fällig</legend>
-      ${rows.map(p => `<label class="fk-share-choice">
-        <input type="checkbox" value="${esc(p.id)}" checked>
-        <span style="min-width:0;overflow-wrap:anywhere">
-          <strong>${esc(p.title)}</strong><br><span class="small muted">${shortDay(p.due)}</span>
-        </span>
-        <strong style="margin-inline-start:auto;white-space:nowrap">${money(available(p))}</strong>
-      </label>`).join('')}
-    </fieldset>
-    ${fkOffsetChoices(credits)}
+    <div class="fk-bulk-columns${credits.length?' has-credits':''}">
+      <fieldset class="fk-share-list fk-bulk-fieldset"><legend>Jetzt fällig</legend>
+        ${rows.map(p => fkBulkChoiceRow(p)).join('')}
+      </fieldset>
+      ${fkOffsetChoices(credits)}
+    </div>
+    <p class="small fk-bulk-math" role="status" aria-atomic="true" data-fk-bulk-math></p>
     <p class="small muted" role="status" data-fk-bulk-note></p>
     <button type="button" class="button primary" data-fk-bulk-next></button>
   </div>`);
@@ -280,6 +281,7 @@ function fkOpenPersonPay(recipient, fromBack = false) {
   const creditBoxes = [...panel.querySelectorAll('[data-fk-offset]')];
   const next = panel.querySelector('[data-fk-bulk-next]');
   const note = panel.querySelector('[data-fk-bulk-note]');
+  const math = panel.querySelector('[data-fk-bulk-math]');
   const lookup = new Map([...rows,...credits].map(p => [p.id,p]));
   const picked = controls => controls.filter(b => b.checked).map(b => lookup.get(b.value));
   let attempted = false, busy = false;
@@ -295,8 +297,13 @@ function fkOpenPersonPay(recipient, fromBack = false) {
       `GiroCode für ${money(amount)}`;
     note.textContent = !chosen.length ? '' : amount < 0 ?
       'Die Gegenposten sind höher. Wähle weniger davon oder lass die andere Person den Ausgleich starten.' :
-      !valid ? 'Maximal 100 Posten innerhalb des Betragslimits.' : credit ?
-      `${money(gross)} offen − ${money(credit)} Gegenposten = ${money(amount)} zu überweisen` : '';
+      !valid ? 'Maximal 100 Posten innerhalb des Betragslimits.' : '';
+    math.replaceChildren();
+    if (valid && credit) {
+      const total = document.createElement('strong');
+      total.textContent = money(amount) + ' zu überweisen';
+      math.append(money(gross) + ' offen − ' + money(credit) + ' Gegenposten = ', total);
+    }
   }
   panel.addEventListener('change',sync);
   next.addEventListener('click',async () => {

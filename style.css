@@ -187,3 +187,21 @@ body.fk-glow-ready::before {
 .tiles .tile .fk-tile-heading:has(> .fk-action-pay) + .sum {
   padding-inline-end: 44px;
 }
+
+/* Familienkonto: Zahlungsauswahl nebeneinander */
+[data-fk-bulk-select] .fk-bulk-columns { display:grid; grid-template-columns:minmax(0,1fr); gap:10px; align-items:start; }
+[data-fk-bulk-select] .fk-bulk-columns.has-credits { grid-template-columns:repeat(2,minmax(0,1fr)); }
+[data-fk-bulk-select] .fk-bulk-fieldset { padding:4px 8px 5px; }
+[data-fk-bulk-select] .fk-bulk-fieldset > .fk-bulk-choice + .fk-bulk-choice { border-top:1px solid var(--line); }
+[data-fk-bulk-select] .fk-bulk-choice { display:grid; grid-template-columns:auto minmax(0,1fr) auto; grid-template-rows:auto auto; align-items:start; column-gap:5px; row-gap:2px; padding-block:8px; min-height:44px; font-size:var(--s); line-height:1.35; cursor:pointer; }
+[data-fk-bulk-select] .fk-bulk-choice input { grid-area:1 / 1 / 3 / 2; width:17px; height:17px; margin:1px 0 0; }
+.fk-bulk-choice-title { grid-area:1 / 2; min-width:0; overflow-wrap:anywhere; }
+.fk-bulk-choice-amount { grid-area:1 / 3; justify-self:end; white-space:nowrap; font-variant-numeric:tabular-nums; }
+.fk-bulk-choice-date { grid-area:2 / 2 / 3 / 4; }
+[data-fk-bulk-select] .fk-bulk-math:not(:empty) { padding:10px 12px; background:var(--raised); border:1px solid var(--line); border-radius:11px; }
+[data-fk-bulk-select] .fk-bulk-math strong { white-space:nowrap; }
+[data-fk-bulk-select] [data-fk-bulk-note]:empty,
+[data-fk-bulk-select] [data-fk-bulk-math]:empty { position:absolute; width:1px; height:1px; overflow:hidden; }
+@media (max-width:365px) {
+  [data-fk-bulk-select] .fk-bulk-columns.has-credits { grid-template-columns:minmax(0,1fr); }
+}
