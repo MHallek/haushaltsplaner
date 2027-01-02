@@ -1,4 +1,5 @@
 import { config } from './config.js';
+let fkQrEncoder;
 const root = document.querySelector('#app');
 const modal = document.querySelector('#dialog');
 const toast = document.querySelector('#toast');
@@ -248,7 +249,8 @@ function fkOpenSeries(p){
 
 function fkPostTools(p){
   const open=!finished(p)&&!pending(p);
-  const items=[open&&!mine(p)&&p.due<day()?btn('Erinnerung kopieren',`fk-copy-reminder:${p.id}`):'',
+  const items=[open&&mine(p)&&!demo?btn('Überweisung vorbereiten',`fk-bank-pay:${esc(p.id)}`):'',
+    open&&!mine(p)&&p.due<day()?btn('Erinnerung kopieren',`fk-copy-reminder:${p.id}`):'',
     fkFuture(p).length?btn('Serienbetrag ändern',`fk-series:${p.id}`):''].join('');
   return items?`<div class="fk-tool-actions">${items}</div>`:'';
 }
@@ -394,7 +396,7 @@ function openCreateFamily(){
 }
 function openProfile(){
   if(!me?.active)return;
-  show('Kontoeinstellungen',`<div class="fk-account-actions">${settingsRow('Anzeigename',me.name,'profile-name')}${demo?'':`${settingsRow('E-Mail-Adresse',accountEmail,'profile-email')}${settingsRow('Passwort','','profile-password')}${settingsRow('Erinnerungen','','fk-reminders')}`}</div>`,{back:'account'});
+  show('Kontoeinstellungen',`<div class="fk-account-actions">${settingsRow('Anzeigename',me.name,'profile-name')}${demo?'':`${settingsRow('E-Mail-Adresse',accountEmail,'profile-email')}${settingsRow('Passwort','','profile-password')}${settingsRow('Erinnerungen','','fk-reminders')}${settingsRow('Bankverbindung','','fk-bank-profile')}`}</div>`,{back:'account'});
   if(!demo){
     const address=modal.querySelector('[data-do="profile-email"] .small'), actor=me.id;
     if(address)client.auth.getUser().then(({data})=>{
@@ -756,6 +758,7 @@ async function submit(form,input,submitter){
     if(inviteToken===token)inviteToken='';
     await reload(joined); info('Willkommen im Familienkonto.'); return;
   }
+  if(form.dataset.form==='fk-bank-profile')return fkSaveBankProfile(form,input,submitter);
   if(form.dataset.form.startsWith('fk-tools-'))return fkSubmitTool(form,input);
   if(form.dataset.form==='assign-draft')return fkSubmitDraft(form,input,submitter);
   if(form.dataset.form==='new'){
@@ -818,6 +821,10 @@ document.addEventListener('click',async e=>{
         const p=posts.find(x=>x.id===modal.querySelector('form')?.dataset.id);
         if(p)return openDetail(p);
       }
+      if(id==='fk-bank-post'){
+        const p=posts.find(x=>x.id===modal.querySelector('[data-fk-bank-post]')?.dataset.fkBankPost);
+        if(p) return openDetail(p);
+      }
       if(id==='profile') return openProfile();
     }
     if(modal.open) modal.close();
@@ -835,6 +842,8 @@ document.addEventListener('click',async e=>{
   if(action==='draft')return fkOpenDraft(id);
   if(action==='fk-split')return fkOpenSplit();
   if(action==='fk-reminders')return fkOpenReminders();
+  if(action==='fk-bank-profile')return fkOpenBankProfile();
+  if(action==='fk-bank-pay')return fkOpenBankPayment(id);
   if(action==='fk-edit-draft'||action==='fk-copy-draft'){
     if(fkMayLeaveDialog())return fkDraftEditor(fkDrafts?.find(d=>d.id===id),action==='fk-copy-draft');
     return;
@@ -936,7 +945,8 @@ if(demo)demoLoad();
 else {
   try{
     if(!/^https:\/\/[a-z0-9-]+\.supabase\.co\/?$/.test(config.url)||!/^sb_publishable_[\w-]+$/.test(config.publishableKey))throw Error('Config');
-    const {createClient}=await import('./vendor/supabase.mjs');
+    const {createClient,fkQr}=await import('./vendor/supabase.mjs');
+    fkQrEncoder=fkQr;
     client=createClient(config.url,config.publishableKey,{
       db:{schema:'familienkonto'},
       auth:{detectSessionInUrl:false,storageKey:`familienkonto-${new URL(config.url).host}-auth-v1`}
@@ -1639,4 +1649,127 @@ async function fkUploadNewFile({actor,group,request},content){
     `${group}/${post}/${actor}`,content,{upsert:false,contentType:content.type,cacheControl:'0'}
   ),30000,'FK-DOC-UPLOAD');
   if(error) throw error;
+}
+
+// Familienkonto: GiroCode
+function fkBankContext(){
+  const actor=me?.id, group=familyId;
+  return {group, same:()=>me?.id===actor && familyId===group};
+}
+
+async function fkOpenBankProfile(){
+  if(demo || !me?.active || !familyId) return;
+  const {group,same}=fkBankContext();
+  show('Bankverbindung','<p data-fk-bank-loading role="status">Wird geladen …</p>',{back:'profile'});
+  const loading=modal.querySelector('[data-fk-bank-loading]');
+  try {
+    const bank=await fkInviteDeadline(familyData('fk_bank_self',{family_arg:group}),10000,'FK-BANK');
+    if(!same() || !loading.isConnected || !modal.open) return;
+    show('Bankverbindung',`<form class="stack" data-form="fk-bank-profile">
+      <p class="small muted">Gilt für ${esc(familyName)}. Nur wer dir einen offenen Posten schuldet, kann diese Daten zum Überweisen abrufen.</p>
+      <label class="field">Kontoinhaber laut Bank<input name="holder" maxlength="70" value="${esc(bank?.holder)}" required></label>
+      <label class="field">IBAN<input name="iban" maxlength="48" autocapitalize="characters" autocomplete="off" spellcheck="false" value="${esc(bank?.iban)}" required></label>
+      <p class="form-error" role="alert"></p>
+      <button class="button primary" type="submit" value="save">Speichern</button>
+      ${bank?'<button class="button subtle danger" type="submit" value="remove" formnovalidate>Bankverbindung entfernen</button>':''}
+    </form>`,{back:'profile'});
+  } catch {
+    if(loading.isConnected) loading.textContent='Bankverbindung konnte nicht geladen werden.';
+  }
+}
+
+async function fkSaveBankProfile(form,input,submitter){
+  const {group,same}=fkBankContext();
+  const remove=submitter?.value==='remove';
+  if(remove && !window.confirm('Bankverbindung für diese Familie entfernen?')) return;
+  const args={family_arg:group,command_arg:remove?'remove':'save'};
+  if(!remove){
+    args.holder_arg=String(input.get('holder')??'').trim();
+    args.iban_arg=String(input.get('iban')??'');
+  }
+  await familyData('fk_bank_self',args);
+  if(same() && form.isConnected && modal.open){
+    openProfile();
+    fkInviteToast(remove?'Bankverbindung entfernt':'Bankverbindung gespeichert');
+  }
+}
+
+function fkBankQrImage(payload){
+  if(typeof fkQrEncoder!=='function') throw Error('QR-Modul nicht verfügbar.');
+  const bytes=new TextEncoder().encode(payload);
+  if(bytes.length>331) throw Error('Überweisungsdaten zu lang.');
+  fkQrEncoder.stringToBytes=text=>Array.from(new TextEncoder().encode(text));
+  const qr=fkQrEncoder(0,'M');
+  qr.addData(payload,'Byte');
+  qr.make();
+  const n=qr.getModuleCount();
+  if(n>69) throw Error('QR-Code zu groß.');
+  const step=10, border=4;
+  const canvas=document.createElement('canvas');
+  canvas.width=canvas.height=(n+2*border)*step;
+  const ctx=canvas.getContext('2d');
+  ctx.fillStyle='#fff';
+  ctx.fillRect(0,0,canvas.width,canvas.height);
+  ctx.fillStyle='#000';
+  for(let r=0;r<n;r++) for(let c=0;c<n;c++)
+    if(qr.isDark(r,c)) ctx.fillRect((c+border)*step,(r+border)*step,step,step);
+  return canvas.toDataURL('image/png');
+}
+
+async function fkOpenBankPayment(id){
+  const p=posts.find(x=>x.id===id);
+  if(demo || !me?.active || !familyId || !p || !mine(p) || finished(p) || pending(p)) return;
+  const {group,same}=fkBankContext();
+  show('Überweisung vorbereiten',`<div class="stack" data-fk-bank-post="${esc(id)}"><p role="status">Wird geladen …</p></div>`,{back:'fk-bank-post'});
+  const panel=modal.querySelector('[data-fk-bank-post]');
+  try {
+    const bank=await fkInviteDeadline(familyData('fk_bank_for_post',{
+      family_arg:group,post_arg:id
+    }),10000,'FK-BANK');
+    if(!same() || !panel.isConnected || !modal.open) return;
+    if(!bank){
+      panel.textContent='Keine Bankverbindung verfügbar oder der Posten ist nicht mehr offen.';
+      return;
+    }
+    if(!Number.isSafeInteger(bank.amount) || bank.amount<=0) throw Error('Ungültiger Betrag.');
+    const amount=`${Math.floor(bank.amount/100)}.${pad(bank.amount%100)}`;
+    const purpose=String(bank.purpose??'').replace(/[\p{Cc}\u2028\u2029]/gu,' ').trim();
+    const lines=['BCD','002','1','SCT','',bank.holder,bank.iban,`EUR${amount}`,'',''];
+    const encoder=new TextEncoder();
+    let reference='';
+    for(const ch of purpose){
+      const next=reference+ch;
+      if(encoder.encode([...lines,next].join('\n')).length>331) break;
+      reference=next;
+    }
+
+    panel.innerHTML=`<div class="panel stack">
+      <div><span class="small muted">Empfänger</span><br><strong>${esc(bank.holder)}</strong></div>
+      <div><span class="small muted">IBAN</span><br><strong>${esc(bank.iban.match(/.{1,4}/g).join(' '))}</strong></div>
+      <div><span class="small muted">Betrag</span><br><strong>${money(bank.amount)}</strong></div>
+      ${reference?`<div><span class="small muted">Verwendungszweck</span><br>${esc(reference)}</div>`:''}
+    </div>`;
+    const hint=document.createElement('p');
+    hint.className='small muted';
+    try {
+      const image=fkBankQrImage((reference?[...lines,reference]:lines.slice(0,8)).join('\n'));
+      const img=document.createElement('img');
+      img.src=image;
+      img.alt='GiroCode für diese Überweisung';
+      img.style.cssText='display:block;width:100%;max-width:250px;height:auto;margin-inline:auto';
+      const save=document.createElement('a');
+      save.className='button primary';
+      save.style.textAlign='center';
+      save.href=image;
+      save.download='familienkonto-girocode.png';
+      save.textContent='QR-Code speichern';
+      panel.append(img,save);
+      hint.textContent='In deiner Banking-App scannen oder als Bild importieren. Prüfe Empfänger, IBAN und Betrag vor der Freigabe.';
+    } catch {
+      hint.textContent='Der QR-Code konnte nicht erstellt werden. Du kannst die Daten oben manuell übernehmen.';
+    }
+    panel.append(hint);
+  } catch {
+    if(panel.isConnected) panel.textContent='Überweisungsdaten konnten nicht geladen werden. Öffne den Posten erneut.';
+  }
 }
