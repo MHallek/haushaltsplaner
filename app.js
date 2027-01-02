@@ -1763,8 +1763,8 @@ async function fkOpenBankPayment(id){
       save.href=image;
       save.download='familienkonto-girocode.png';
       save.textContent='QR-Code speichern';
-      panel.append(img,save);
-      hint.textContent='In deiner Banking-App scannen oder als Bild importieren. Prüfe Empfänger, IBAN und Betrag vor der Freigabe.';
+      fkGuardBankQr({bank,p,group,same,panel,img,save});
+      hint.textContent='Sobald der QR-Code sichtbar ist, kannst du ihn in deiner Banking-App scannen oder als Bild importieren. Prüfe Empfänger, IBAN und Betrag vor der Freigabe.';
     } catch {
       hint.textContent='Der QR-Code konnte nicht erstellt werden. Du kannst die Daten oben manuell übernehmen.';
     }
@@ -1772,4 +1772,75 @@ async function fkOpenBankPayment(id){
   } catch {
     if(panel.isConnected) panel.textContent='Überweisungsdaten konnten nicht geladen werden. Öffne den Posten erneut.';
   }
+}
+
+// Familienkonto: Bankverbindung abgleichen
+function fkGuardBankQr({bank,p,group,same,panel,img,save}){
+  const current=()=>same() && panel.isConnected && modal.open;
+  const revision=bank.revision;
+  const valid=typeof revision==='string' &&
+    /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(revision);
+  const key=`fk-bank-checked-v1:${config.url}:${me.id}:${group}:${p.recipient}`;
+  let previous=null;
+  try { previous=localStorage.getItem(key); } catch {}
+  if(valid && previous===revision){
+    panel.append(img,save);
+    return;
+  }
+
+  const warning=document.createElement('div');
+  warning.className='panel stack';
+  warning.style.border='1px solid #f7c76a';
+  const title=document.createElement('strong');
+  title.style.color='#f7c76a';
+  const text=document.createElement('p');
+  text.className='small';
+  text.setAttribute('role','status');
+  warning.append(title,text);
+  panel.prepend(warning);
+
+  if(!valid){
+    title.textContent='Bankverbindung kann nicht abgeglichen werden';
+    text.textContent='QR-Code nicht verfügbar. Prüfe, ob das Supabase-Update ausgeführt wurde.';
+    return;
+  }
+
+  title.textContent=bank.changed_at || previous
+    ? 'Bankverbindung geändert'
+    : 'Bankverbindung noch nicht abgeglichen';
+  text.textContent='Gleiche Kontoinhaber und IBAN direkt mit der Person ab, z. B. per Anruf. Prüfe die Daten danach auch in deiner Banking-App.';
+
+  const confirm=document.createElement('button');
+  confirm.type='button';
+  confirm.className='button subtle';
+  confirm.textContent='IBAN direkt abgeglichen – QR-Code anzeigen';
+  warning.append(confirm);
+
+  confirm.addEventListener('click',async ()=>{
+    if(!current() || confirm.disabled) return;
+    confirm.disabled=true;
+    text.textContent='Aktuelle Überweisungsdaten werden geprüft …';
+    try{
+      const fresh=await fkInviteDeadline(familyData('fk_bank_for_post',{
+        family_arg:group,post_arg:p.id
+      }),10000,'FK-BANK');
+      if(!current()) return;
+      if(!fresh || ['revision','holder','iban','amount','purpose'].some(k=>fresh[k]!==bank[k])){
+        title.textContent='Überweisungsdaten haben sich geändert';
+        text.textContent='Öffne die Überweisung erneut und prüfe die aktuellen Daten.';
+        confirm.remove();
+        return;
+      }
+      try { localStorage.setItem(key,revision); } catch {}
+      const hint=panel.lastElementChild;
+      if(hint?.tagName==='P') hint.before(img,save);
+      else panel.append(img,save);
+      warning.remove();
+      save.focus({preventScroll:true});
+    }catch{
+      if(current()) text.textContent='Prüfung nicht möglich. Bitte versuche es erneut.';
+    }finally{
+      confirm.disabled=false;
+    }
+  });
 }
