@@ -143,17 +143,18 @@ function render() {
     const sorted = own.filter(p => !finished(p))
       .sort((a, b) => a.due.localeCompare(b.due) || a.id.localeCompare(b.id));
     const waiting = sorted.filter(p => pending(p));
+    const individualWaiting = waiting.filter(p => !pending(p)?.bulk_id);
     const open = sorted.filter(p => !pending(p));
-    const today = day();
+    const today = fkBerlinDay();
     const late = open.filter(p => p.due < today);
     const pay = open.filter(mine);
     const get = open.filter(p => !mine(p));
-    const payable = !demo && selected ? fkPayableTo(selected) : [];
+    const payable = !demo && selected ? fkPayableTo(selected).filter(p => p.due <= today) : [];
 
     const tile = (rows, out) => `<div class="tile ${out?'pay':'get'}">
       <div class="fk-tile-heading"><strong class="direction">${out?'↗ Du zahlst':'↙ Du bekommst'}</strong>${out && payable.length ? fkActionIcon('pay', `fk-person-pay:${esc(selected)}`, 'Zahlungen öffnen') : ''}</div>
       <strong class="sum">${money(fkTotal(rows))}</strong>
-      <span class="small muted">${rows.length} ${rows.length===1?'offener Posten':'offene Posten'}</span>
+      <span class="small muted">${rows.length} ${rows.length===1?'fälliger Posten':'fällige Posten'}</span>
     </div>`;
     const filters = [
       ['all','Offen'], ['late','Überfällig'], ['soon','30 Tage'],
@@ -172,7 +173,7 @@ function render() {
         </label>` : '';
 
     root.innerHTML = shell(`<h1 class="sr-only">Zahlungsübersicht</h1>
-      <section class="tiles" aria-label="Offene Beträge">${tile(pay,true)}${tile(get,false)}</section>
+      <section class="tiles" aria-label="Offene Beträge">${tile(pay.filter(p => p.due <= today),true)}${tile(get.filter(p => p.due <= today),false)}</section>
       ${late.length ? `<p class="small fk-late-count">${late.length} überfällig · ${money(fkTotal(late))} offen</p>` : ''}
       <section class="section" aria-label="${filter==='done'?'Erledigt und storniert':'Zahlungsposten'}">
         <div class="fk-post-toolbar">
@@ -186,9 +187,10 @@ function render() {
         </div>
         <div class="list">${view.length?view.map(card).join(''):'<p class="panel empty muted">Keine passenden Posten.</p>'}</div>
       </section>
-      ${waiting.length && filter!=='done' ? `<section class="section" aria-label="Wartet auf Bestätigung">
+      ${fkBulkCards(posts.filter(p => pending(p)?.bulk_id))}
+      ${individualWaiting.length && filter!=='done' ? `<section class="section" aria-label="Wartet auf Bestätigung">
         <div class="section-head"><h2>Wartet auf Bestätigung</h2></div>
-        <div class="list">${waiting.map(card).join('')}</div>
+        <div class="list">${individualWaiting.map(card).join('')}</div>
       </section>` : ''}
       ${!selected || single ? fkDraftSection() : ''}
       ${demo?'<footer class="small muted fk-dash-footer">Beispieldaten · Änderungen gehen beim Neuladen verloren.</footer>':''}`,
@@ -211,29 +213,233 @@ function render() {
     }
   }
 
+// Familienkonto: fällige Summen und Sammelzahlung
+
 function fkOpenPersonPay(recipient, fromBack = false) {
-    if (demo) return;
-    const rows = fkPayableTo(recipient), today = day();
-    if (!rows.length) return;
-    if (!fromBack && rows.length === 1 && rows[0].due <= today) {
-      return fkOpenBankPayment(rows[0].id);
-    }
-
-    const list = (entries, label) => entries.length ? `<section class="list" aria-label="${label}">
-      <h2 class="small muted">${label}</h2>
-      ${entries.map(p => btn(
-        `<span>${esc(p.title)}<small class="small muted">${shortDay(p.due)}</small></span><strong>${money(available(p))}</strong>`,
-        `fk-bank-pay-list:${esc(p.id)}`, 'subtle fk-person-pay-row', 'aria-haspopup="dialog"'
-      )).join('')}
-    </section>` : '';
-
-    show(`An ${name(recipient)} zahlen`, `<div class="panel fk-payment-summary">
-      <span class="small muted">Insgesamt offen</span><strong class="sum">${money(fkTotal(rows))}</strong>
-    </div>
-    ${list(rows.filter(p => p.due <= today), 'Jetzt fällig')}
-    ${list(rows.filter(p => p.due > today), 'Später fällig')}
-    <p class="small muted">Wähle einen Posten für den GiroCode.</p>`);
+  if (demo) return;
+  const rows = fkPayableTo(recipient).filter(p => p.due <= fkBerlinDay());
+  if (!rows.length) {
+    info('Für diese Person ist aktuell nichts fällig.');
+    return;
   }
+
+  const ctx = fkBulkContext();
+  const request = uid();
+  show(`An ${name(recipient)} zahlen`, `<div class="stack" data-fk-bulk-select>
+    <fieldset class="fk-share-list">
+      <legend>Jetzt fällig</legend>
+      ${rows.map(p => `<label class="fk-share-choice">
+        <input type="checkbox" value="${esc(p.id)}" checked>
+        <span style="min-width:0;overflow-wrap:anywhere">
+          <strong>${esc(p.title)}</strong><br><span class="small muted">${shortDay(p.due)}</span>
+        </span>
+        <strong style="margin-inline-start:auto;white-space:nowrap">${money(available(p))}</strong>
+      </label>`).join('')}
+    </fieldset>
+    <p class="small muted" role="status" data-fk-bulk-note></p>
+    <button type="button" class="button primary" data-fk-bulk-next></button>
+  </div>`);
+
+  const panel = modal.querySelector('[data-fk-bulk-select]');
+  const boxes = [...panel.querySelectorAll('input')];
+  const next = panel.querySelector('[data-fk-bulk-next]');
+  const note = panel.querySelector('[data-fk-bulk-note]');
+  const lookup = new Map(rows.map(p => [p.id,p]));
+  const picked = () => boxes.filter(b => b.checked).map(b => lookup.get(b.value));
+  let attempted = false, busy = false;
+
+  function sync() {
+    const chosen = picked(), amount = fkTotal(chosen);
+    const valid = chosen.length > 0 && chosen.length <= 100 && amount <= 99999999;
+    next.disabled = busy || !valid;
+    for (const b of boxes) b.disabled = attempted;
+    next.textContent = busy ? 'Wird vorbereitet …' :
+      chosen.length ? `GiroCode für ${money(amount)}` : 'Posten auswählen';
+    note.textContent = !valid && chosen.length ? 'Wähle höchstens 100 Posten innerhalb des Betragslimits.' : '';
+  }
+  panel.addEventListener('change',sync);
+  next.addEventListener('click',async () => {
+    if (!ctx.here(panel) || next.disabled) return;
+    const chosen = picked();
+    if (chosen.length === 1) return fkOpenBankPayment(chosen[0].id,true);
+    const expected = Object.fromEntries(chosen.map(p => [p.id,available(p)]));
+    attempted = true;
+    busy = true;
+    sync();
+    try {
+      const data = await fkBulkRpc(ctx,'start',request,{peer_arg:recipient,expected_arg:expected});
+      if (!ctx.here(panel)) return;
+      fkShowBulk(data,ctx);
+      void reload().catch(() => {});
+    } catch (e) {
+      if (!ctx.here(panel)) return;
+      busy = false;
+      sync();
+      note.textContent = e?.code === 'P0001' ? e.message :
+        'Nicht bestätigt. Wiederhole dieselbe Auswahl oder lade die Übersicht neu. Nicht erneut überweisen.';
+    }
+  });
+  sync();
+}
+
+function fkBulkContext() {
+  const actor = me.id, group = familyId;
+  return {
+    actor,group,
+    here: el => modal.open && el?.isConnected && me?.id === actor && familyId === group
+  };
+}
+
+function fkBulkRpc(ctx, command, id, extra = {}) {
+  return fkInviteDeadline(familyData('fk_bulk_pay',{
+    command_arg:command, family_arg:ctx.group, id_arg:id, ...extra
+  }),12000,'FK-BULK');
+}
+
+function fkBulkCards(waiting) {
+  const batches = new Map();
+  for (const p of waiting) {
+    const payment = pending(p);
+    if (payment?.bulk_id) batches.set(payment.bulk_id,{
+      peer:fkOther(p), state:payment.bulk_state
+    });
+  }
+  if (!batches.size) return '';
+  return `<section class="section stack" aria-label="Laufende Sammelzahlungen">${
+    [...batches].map(([id,x]) => settingsRow(
+      `Sammelzahlung · ${name(x.peer)}`,
+      x.state === 'prepared' ? 'Überweisung vorbereitet' : 'Wartet auf Bestätigung',
+      `fk-bulk-open:${esc(id)}`
+    )).join('')
+  }</section>`;
+}
+
+async function fkOpenBulk(id) {
+  if (demo || !me?.active || !familyId) return;
+  const ctx = fkBulkContext();
+  show('Sammelzahlung','<p data-fk-bulk-load role="status">Wird geladen …</p>');
+  const panel = modal.querySelector('[data-fk-bulk-load]');
+  try {
+    const data = await fkBulkRpc(ctx,'open',id);
+    if (ctx.here(panel)) fkShowBulk(data,ctx);
+  } catch (e) {
+    if (ctx.here(panel)) panel.textContent = message(e);
+  }
+}
+
+function fkShowBulk(data,ctx) {
+  const sender = data.payer === ctx.actor;
+  const amount = money(data.amount);
+  const title = {
+    prepared:'Überweisung vorbereitet',
+    reported:'Wartet auf Bestätigung',
+    confirmed:'Sammelzahlung erledigt',
+    voided:'Sammelzahlung aufgehoben'
+  }[data.state] || 'Sammelzahlung';
+  const button = (action,label,kind='subtle') =>
+    `<button type="button" class="button ${kind}" data-fk-bulk-action="${action}">${esc(label)}</button>`;
+  const prepared = data.state === 'prepared' && sender;
+  const actions = prepared
+    ? button('report',`Ich habe ${amount} überwiesen`,'primary') +
+      button('release','Nicht überwiesen · aufheben')
+    : data.state === 'reported' && !sender
+      ? button('confirm',`${amount} erhalten · bestätigen`,'primary') : '';
+
+  show(title,`<div class="stack" data-fk-bulk-view>
+    <div class="panel fk-payment-summary">
+      <span class="small muted">${sender?'An':'Von'} ${esc(name(sender?data.recipient:data.payer))}</span>
+      <strong class="sum">${amount}</strong>
+      <span class="small muted">Verwendungszweck: ${esc(data.reference)}</span>
+    </div>
+    ${data.state==='reported'?`<p class="small muted">${sender
+      ? 'Nicht erneut überweisen. Die andere Person bestätigt den Eingang.'
+      : 'Bestätige erst, wenn Betrag und Verwendungszweck auf deinem Konto stimmen.'}</p>`:''}
+    ${prepared?'<div class="stack" data-fk-bulk-qr></div>':''}
+    <details class="fk-payment-more"><summary>${data.items.length} ausgewählte Posten</summary>
+      <div>${data.items.map(x=>`<div class="person small"><span>${esc(x.title)}</span><strong>${money(x.cents)}</strong></div>`).join('')}</div>
+    </details>
+    ${actions}<p class="small muted" role="status" data-fk-bulk-error></p>
+  </div>`);
+
+  const panel = modal.querySelector('[data-fk-bulk-view]');
+  const error = panel.querySelector('[data-fk-bulk-error]');
+  const controls = [...panel.querySelectorAll('[data-fk-bulk-action]')];
+  let busy = false;
+
+  for (const b of controls) b.addEventListener('click',async () => {
+    if (busy || !ctx.here(panel)) return;
+    const action = b.dataset.fkBulkAction;
+    if (action === 'release' && !window.confirm(
+      'Nur aufheben, wenn sicher nichts überwiesen wurde. Einen gespeicherten GiroCode nicht mehr verwenden. Aufheben?'
+    )) return;
+    busy = true;
+    controls.forEach(el => el.disabled = true);
+    error.textContent = '';
+    try {
+      const fresh = await fkBulkRpc(ctx,action,data.id);
+      if (ctx.here(panel)) fkShowBulk(fresh,ctx);
+      await reload();
+    } catch (e) {
+      if (ctx.here(panel)) error.textContent = e?.code === 'P0001' ? e.message :
+        'Aktion nicht bestätigt. Öffne die Sammelzahlung erneut. Nicht erneut überweisen.';
+    } finally {
+      busy = false;
+      controls.forEach(el => el.disabled = false);
+    }
+  });
+
+  if (prepared) fkBulkQr(data,ctx,panel.querySelector('[data-fk-bulk-qr]'));
+}
+
+function fkBulkQr(data,ctx,panel) {
+  const bank = data.bank;
+  if (!bank) {
+    panel.textContent = 'Bankverbindung geändert oder nicht verfügbar. Keinen alten GiroCode verwenden.';
+    return;
+  }
+  panel.innerHTML = `<div class="panel stack" style="border:1px solid #f7c76a">
+    <strong style="color:#f7c76a">Bankverbindung abgleichen</strong>
+    <p class="small">${esc(bank.holder)} · ${esc(bank.iban.match(/.{1,4}/g).join(' '))}</p>
+    <p class="small muted">Gleiche die IBAN direkt mit der Person ab und prüfe die Daten auch in der Banking-App.</p>
+    <button type="button" class="button subtle">IBAN abgeglichen · GiroCode anzeigen</button>
+    <p class="small muted" role="status"></p>
+  </div>`;
+  const button = panel.querySelector('button');
+  const note = panel.querySelector('[role="status"]');
+  button.addEventListener('click',async () => {
+    if (button.disabled || !ctx.here(panel)) return;
+    button.disabled = true;
+    try {
+      const fresh = await fkBulkRpc(ctx,'open',data.id);
+      if (!ctx.here(panel)) return;
+      if (fresh.state !== 'prepared' || fresh.amount !== data.amount ||
+          fresh.reference !== data.reference || !fresh.bank ||
+          ['revision','iban','holder'].some(k => fresh.bank[k] !== bank[k])) {
+        note.textContent = 'Die Daten haben sich geändert. Öffne die Sammelzahlung erneut.';
+        button.remove();
+        return;
+      }
+      const euros = `${Math.floor(data.amount/100)}.${pad(data.amount%100)}`;
+      const payload = ['BCD','002','1','SCT','',bank.holder,bank.iban,
+        `EUR${euros}`,'','',data.reference].join('\n');
+      const image = document.createElement('img');
+      image.src = fkBankQrImage(payload);
+      image.alt = 'GiroCode zur Sammelzahlung';
+      image.style.cssText = 'display:block;width:100%;max-width:250px;height:auto;margin-inline:auto';
+      const save = document.createElement('a');
+      save.className = 'button primary';
+      save.style.textAlign = 'center';
+      save.href = image.src;
+      save.download = 'familienkonto-sammelzahlung.png';
+      save.textContent = 'GiroCode speichern';
+      button.replaceWith(image,save);
+    } catch {
+      if (ctx.here(panel)) note.textContent = 'GiroCode nicht verfügbar. Bitte erneut versuchen.';
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
 
 function fkDraftEditor(d, copy){
   if(!d) return;
@@ -448,11 +654,13 @@ function openDetail(p) {
       !p.fk_payments.some(x => x.status !== 'rejected')
       ? fkActionIcon('cancel', `cancel:${esc(p.id)}`, 'Posten stornieren') : '';
     const log = p.fk_payments.filter(x => x.status !== 'pending').map(x => `<div class="person small">
-      <span>${x.settlement_id?'Verrechnet':x.status==='confirmed'?'Eingang bestätigt':'Nicht erhalten'}</span><strong>${money(x.amount)}</strong>
+      <span>${x.bulk_id?'Sammelzahlung':x.settlement_id?'Verrechnet':x.status==='confirmed'?'Eingang bestätigt':'Nicht erhalten'}</span><strong>${money(x.amount)}</strong>
     </div>`).join('');
 
     let actions = '';
-    if (report && !p.cancelled) {
+    if (report?.bulk_id) {
+      actions=btn('Sammelzahlung öffnen',`fk-bulk-open:${esc(report.bulk_id)}`,'primary');
+    } else if (report && !p.cancelled) {
       actions = `<p class="small muted">${money(report.amount)} als gezahlt gemeldet.</p>`;
       if (!outgoing) actions += `<form class="stack" data-form="decide" data-id="${esc(p.id)}" data-payment="${esc(report.id)}">
         <p class="form-error" role="alert"></p>
@@ -1051,6 +1259,7 @@ document.addEventListener('click',async e=>{
   if(action==='fk-split')return fkOpenSplit();
   if(action==='fk-reminders')return fkOpenReminders();
   if(action==='fk-bank-profile')return fkOpenBankProfile();
+  if(action==='fk-bulk-open')return fkOpenBulk(id);
   if(action==='fk-person-pay')return fkOpenPersonPay(id);
   if(action==='fk-open-report')return fkOpenPaymentReport(id);
   if(action==='fk-bank-pay-list')return fkOpenBankPayment(id,true);
